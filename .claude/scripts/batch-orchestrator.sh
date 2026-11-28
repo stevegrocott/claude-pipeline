@@ -2453,6 +2453,12 @@ process_issue() {
         fi
         if check_issue_pr_merged "$issue_num"; then
             log "Issue #$issue_num: reported failure reconciled — $_RECONCILE_REASON"
+            # Issue #1286: this return skips the api_error arm below, so
+            # the halt reason must be logged here or it is lost.
+            if [[ "$impl_status" == "api_error" ]]; then
+                log_warn "Issue #$issue_num: stopped by a Claude API" \
+                    "error — ${impl_error:-unknown error}"
+            fi
             update_issue_field "$issue_num" "status" "completed"
             update_issue_field "$issue_num" "completed_at" "$(date -Iseconds)"
             if [[ -n "${_RECONCILE_PR:-$pr_number}" ]]; then
