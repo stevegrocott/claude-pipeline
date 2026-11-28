@@ -7428,10 +7428,12 @@ _run_outcome_arm() {
 	_run_state_dispatch "error" 99 "pr_review" "$_I949_REASON" "$_I949_HALT"
 	[[ "$d_status" == "api_error" ]] || fail "dispatch status: $d_status"
 
-	STUB_MERGED_PR=99 _run_outcome_arm
+	# The merged PR differs from the dispatched one, so only the reconciled
+	# number satisfies the assertion.
+	STUB_MERGED_PR=77 _run_outcome_arm
 	[[ "$o_rc" == "0" ]] || fail "rc: $o_rc"
 	[[ -z "$o_terminal" ]] || fail "terminal: $o_terminal"
-	jq -e '.issues[0].status == "completed" and .issues[0].pr == 99' \
+	jq -e '.issues[0].status == "completed" and .issues[0].pr == 77' \
 		"$o_status_file" >/dev/null \
 		|| fail "batch status: $(cat "$o_status_file")"
 }
