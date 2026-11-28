@@ -175,6 +175,22 @@ _install_versioned() {
     [ "${lines[1]}" = "removed=" ]
 }
 
+# A line-based split stops at the first newline and drops every later entry,
+# /usr/bin included (issue #1306). The trailing '|' sentinel is needed because
+# `run` strips trailing newlines, which would hide one added to the last entry.
+@test "pipeline_pin_bin_first keeps all entries after one containing a newline, under set -u" {
+    [[ -x /bin/bash ]] || skip "no /bin/bash"
+    local cache="$TEST_TMP/cache"
+    local resolver
+    resolver="$(_install_versioned "$cache" 0.8.22)"
+    local junk=$'/opt/junk\nnpm warn'
+
+    run /bin/bash -c 'set -u; source "$1"; PATH="$2:/usr/bin:/bin"; pipeline_pin_bin_first || exit 1; printf "%s|" "$PATH"' \
+        _ "$resolver" "$junk"
+    [ "$status" -eq 0 ]
+    [ "$output" = "$cache/0.8.22/bin:$junk:/usr/bin:/bin|" ]
+}
+
 @test "pipeline_pin_bin_first fails and leaves PATH alone with no bin dir" {
     local resolver
     resolver="$(_install_resolver "$TEST_TMP/.claude/scripts")"
