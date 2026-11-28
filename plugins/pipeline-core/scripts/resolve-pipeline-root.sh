@@ -247,7 +247,9 @@ if [[ -z "${_RESOLVE_PIPELINE_ROOT_SOURCED:-}" ]]; then
         local -a kept=()
         local -a removed=()
         local -a entries=()
-        IFS=: read -r -a entries <<< "$PATH"
+        # Split on ':' only: a PATH entry may contain a newline, where a
+        # line-based read would stop and drop every later entry.
+        IFS=: read -r -d '' -a entries < <(printf '%s\0' "$PATH")
         for entry in ${entries[@]+"${entries[@]}"}; do
             [[ "$entry" == "$bin_dir" ]] && continue
             # Sibling version bin: <cache>/<numeric version>/bin
