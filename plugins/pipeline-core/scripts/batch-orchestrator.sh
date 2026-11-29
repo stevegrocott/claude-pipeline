@@ -3023,8 +3023,8 @@ warn_unswept_followups() {
 		| map("#" + .) | join(" ")' "$STATUS_FILE" 2>/dev/null) || return 0
 	[[ -n "$unswept" ]] || return 0
 
-	log_warn "Resume: follow-up issue(s) pending and not swept: $unswept"
-	log_warn "Relaunch with --implement-followups to implement them."
+	log_warn "Resume: follow-up issue(s) pending and not swept: $unswept." \
+		"Relaunch with --implement-followups to implement them."
 }
 
 # =============================================================================
