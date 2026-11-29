@@ -7858,6 +7858,24 @@ STUB
 	((n >= 8))
 }
 
+@test "handle-issues skill api_error block says unfinished follow-up work was not run (#1284)" {
+	local skill="$BATS_TEST_DIRNAME/../../../plugins/pipeline-core/skills/handle-issues/SKILL.md"
+	[[ -f "$skill" ]]
+	local block text
+	block="$(sed -n '/^if \[\[ "\$STATE" == "api_error" \]\]; then$/,/^fi$/p' "$skill")"
+	[[ -n "$block" ]] || fail "api_error block not found in SKILL.md"
+	# Run the block and join its lines, so re-wrapping the echoes is harmless.
+	# LOG_DIR holds no status files.
+	text="$(STATE=api_error LOG_DIR="$BATS_TEST_TMPDIR" bash -c "$block" | tr '\n' ' ')"
+
+	[[ "$text" == *"Any follow-up work not finished before the halt was not run."* ]] \
+		|| fail "missing not-run sentence: $text"
+	[[ "$text" == *"To have the resumed run handle them, pass the same follow-up flags as the first launch."* ]] \
+		|| fail "missing resume-flags sentence: $text"
+	[[ "$text" != *"neither enriched"* ]] \
+		|| fail "block still claims follow-ups were neither enriched nor implemented: $text"
+}
+
 # -----------------------------------------------------------------------------
 # Rate-limit envelope parity with implement-issue-orchestrator (#1088)
 # -----------------------------------------------------------------------------
