@@ -929,6 +929,21 @@ update_issue_field() {
     fi
 }
 
+# Record follow-up issue numbers on an issue as the union of those already
+# recorded and the new ones, so a re-run that reports an empty or different
+# list never erases an earlier number (issue #1279).
+# Usage: record_follow_ups <issue_num> <follow_ups_json_array>
+record_follow_ups() {
+    local issue_num="$1"
+    local new="${2:-[]}"
+    local merged
+
+    merged=$(jq -c --arg num "$issue_num" --argjson new "$new" \
+        '([.issues[] | select(.number == $num) | .follow_ups[]?] + $new)
+         | unique' "$STATUS_FILE") || return 1
+    update_issue_field "$issue_num" "follow_ups" "$merged" "true"
+}
+
 update_progress() {
     jq '.progress.completed =
             ([.issues[] | select(.status == "completed"
@@ -2637,7 +2652,7 @@ process_issue() {
                 update_issue_field "$issue_num" "status" "failed"
                 update_issue_field "$issue_num" "error" \
                     "PR #${pr_number:-?} approved but the merge was declined — see merge-mr.sh output"
-                update_issue_field "$issue_num" "follow_ups" "$follow_ups" "true"
+                record_follow_ups "$issue_num" "$follow_ups"
                 update_progress
                 git checkout "$BRANCH" 2>/dev/null || true
                 return 1
@@ -2645,7 +2660,7 @@ process_issue() {
             log "Issue #$issue_num completed. PR #$pr_number merged."
             update_issue_field "$issue_num" "status" "completed"
             update_issue_field "$issue_num" "completed_at" "$(date -Iseconds)"
-            update_issue_field "$issue_num" "follow_ups" "$follow_ups" "true"
+            record_follow_ups "$issue_num" "$follow_ups"
             # The issue is closed here rather than by the skill: the skill no
             # longer knows whether the merge succeeded.
             "$PLATFORM_DIR/transition-issue.sh" "$issue_num" 2>/dev/null || \
@@ -2658,7 +2673,7 @@ process_issue() {
             log "Issue #$issue_num completed. PR #$pr_number merged."
             update_issue_field "$issue_num" "status" "completed"
             update_issue_field "$issue_num" "completed_at" "$(date -Iseconds)"
-            update_issue_field "$issue_num" "follow_ups" "$follow_ups" "true"
+            record_follow_ups "$issue_num" "$follow_ups"
             # Push feature branch and return to base
             git push -u origin "$feature_branch" 2>/dev/null || true
             git checkout "$BRANCH" 2>/dev/null || true

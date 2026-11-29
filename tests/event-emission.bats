@@ -290,6 +290,7 @@ STUBS
 	awk '
 		/^process_issue\(\) \{$/,/^\}$/ { print; next }
 		/^emit_event\(\) \{$/,/^\}$/    { print; next }
+		/^record_follow_ups\(\) \{$/,/^\}$/ { print; next }
 	' "$BATCH_ORCHESTRATOR" >> "$func_file"
 
 	{
@@ -522,4 +523,48 @@ _assert_issue_end_outcome() {
 			"$consecutive_failures" >&2
 		return 1
 	}
+}
+
+# ===========================================================================
+# (#1279) a re-run parent must not erase earlier follow_ups
+# ===========================================================================
+
+# Drives the real process_issue() through its approved or merged arm for an
+# issue that already records follow-ups 101 and 102, then prints the row's
+# follow_ups. $1 = process-pr status, $2 = reported follow-ups (JSON),
+# $3 = exit status of the scripted merge.
+_rerun_follow_ups() {
+	local fn
+	_source_batch_orchestrator_functions
+	for fn in update_issue_field record_follow_ups; do
+		eval "$(awk -v start="$fn() {" '
+			$0 == start { f = 1 }
+			f { print }
+			f && /^}$/ { exit }
+		' "$BATCH_ORCHESTRATOR")"
+	done
+	PROC_JSON=$(jq -nc --arg s "$1" --argjson f "$2" \
+		'{structured_output: {status: $s, follow_up_issues: $f}}')
+	dispatch_composition() { printf '%s\n' "$PROC_JSON"; }
+	eval "perform_scripted_merge() { return ${3:-0}; }"
+	jq -n '{issues: [{number: "601", status: "pending",
+		follow_ups: ["101", "102"]}]}' > "$STATUS_FILE"
+	_write_issue_status_file "601" "completed" "77"
+	ISSUE_ARRAY=("601")
+	_run_issue_loop >/dev/null 2>&1
+	jq -c '.issues[0].follow_ups' "$STATUS_FILE"
+}
+
+@test "(#1279) approved re-run with an empty list keeps follow_ups" {
+	[[ "$(_rerun_follow_ups approved '[]')" == '["101","102"]' ]]
+}
+
+@test "(#1279) declined merge with a different list keeps follow_ups" {
+	[[ "$(_rerun_follow_ups approved '["103"]' 1)" \
+		== '["101","102","103"]' ]]
+}
+
+@test "(#1279) merged re-run with an overlapping list unions follow_ups" {
+	[[ "$(_rerun_follow_ups merged '["102","103"]')" \
+		== '["101","102","103"]' ]]
 }

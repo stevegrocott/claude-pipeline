@@ -902,6 +902,73 @@ _setup_unswept_followups() {
 	refute grep -q 'WARN: ' "$TEST_TMP/log.out"
 }
 
+# --- Issue #1279: a re-run parent's follow-ups are merged, not replaced ---
+
+# Sources the real record_follow_ups() and its writer, and seeds a parent row
+# that already holds two follow-ups, plus a second row that must not change.
+_setup_record_follow_ups() {
+	local fn body
+	for fn in update_issue_field record_follow_ups; do
+		body=$(_extract_function_body "$fn" "$BATCH_ORCHESTRATOR_SCRIPT")
+		[[ -n "$body" ]] || return 1
+		eval "$body"
+	done
+	log() { :; }
+	log_warn() { :; }
+
+	jq -n '{issues: [
+		{number: "901", status: "pending", follow_ups: ["950", "951"]},
+		{number: "902", status: "pending", follow_ups: ["960"]}
+	]}' > "$STATUS_FILE"
+}
+
+# Asserts the follow_ups of 901 (sorted, duplicates preserved) equal $1 and
+# that row 902 is unchanged.
+_assert_follow_ups_901() {
+	local actual
+	actual=$(jq -c '[(.issues[0].follow_ups | sort), .issues[1].follow_ups]' \
+		"$STATUS_FILE") || fail "unreadable status.json"
+	[[ "$actual" == "[$1,[\"960\"]]" ]] \
+		|| fail "expected 901=$1 and 902 unchanged (got: $actual)"
+}
+
+@test "functional: record_follow_ups unions new numbers with existing ones (#1279)" {
+	_setup_record_follow_ups || fail "record_follow_ups() not found"
+
+	record_follow_ups 901 '["952","951"]'
+
+	_assert_follow_ups_901 '["950","951","952"]'
+}
+
+@test "functional: record_follow_ups keeps earlier numbers when the new list is [] (#1279)" {
+	_setup_record_follow_ups || fail "record_follow_ups() not found"
+
+	record_follow_ups 901 '[]'
+
+	_assert_follow_ups_901 '["950","951"]'
+}
+
+@test "functional: record_follow_ups records into a row without follow_ups (#1279)" {
+	_setup_record_follow_ups || fail "record_follow_ups() not found"
+	jq 'del(.issues[0].follow_ups)' "$STATUS_FILE" > "$STATUS_FILE.tmp" \
+		&& mv "$STATUS_FILE.tmp" "$STATUS_FILE"
+
+	record_follow_ups 901 '["952"]'
+
+	_assert_follow_ups_901 '["952"]'
+}
+
+@test "functional: record_follow_ups leaves the old list untouched on malformed input (#1279)" {
+	_setup_record_follow_ups || fail "record_follow_ups() not found"
+
+	local input
+	for input in '' 'not json' '["952"' '"952"' '{"a":"952"}'; do
+		# The return code is not part of the contract; the file is.
+		record_follow_ups 901 "$input" 2>/dev/null || true
+		_assert_follow_ups_901 '["950","951"]'
+	done
+}
+
 # --- Functional simulation ---
 #
 # Build a mock status.json with mixed issue statuses and verify that the
@@ -7200,6 +7267,55 @@ MOCK_CLAUDE
 }
 
 # =============================================================================
+# #1279: a re-run parent keeps the follow-ups it recorded earlier
+# =============================================================================
+
+@test "real batch-orchestrator.sh: a re-run parent reporting [] keeps follow-up 950 (#1279)" {
+	_make_batch_e2e_scripts_copy
+	_install_fake_inner_orchestrator
+	_install_batch_e2e_mocks
+	_init_batch_e2e_repo
+	# The first process-pr approves and reports 950; later calls report [].
+	cat > "$TEST_TMP/batch_e2e_bin/claude" << 'MOCK_CLAUDE'
+#!/usr/bin/env bash
+if [[ ! -e "$FAKE_CLAUDE_CALLED_MARKER" ]]; then
+	: > "$FAKE_CLAUDE_CALLED_MARKER"
+	echo '{"result":"mocked","structured_output":{"status":"approved","follow_up_issues":["950"]}}'
+	exit 0
+fi
+echo '{"result":"mocked","structured_output":{"status":"merged","follow_up_issues":[]}}'
+MOCK_CLAUDE
+	# Decline the scripted merge, so the parent ends failed and is re-run.
+	printf '#!/usr/bin/env bash\nexit 1\n' \
+		> "$BATCH_E2E_SCRIPTS_COPY/platform/merge-mr.sh"
+	chmod +x "$BATCH_E2E_SCRIPTS_COPY/platform/merge-mr.sh"
+	export FAKE_CLAUDE_CALLED_MARKER="$TEST_TMP/claude-called"
+	export FAKE_INNER_ORCH_CALL_LOG="$TEST_TMP/inner-orch-calls.log"
+	export BATCH_WAIT_FOR_MERGE_MAX=0
+
+	run "$BATCH_E2E_ORCH_COPY" --issues "901" --branch main
+
+	jq -e '.issues[0].status == "failed"
+		and .issues[0].follow_ups == ["950"]' status.json > /dev/null \
+		|| fail "run 1 (exit $status) batch status: $(< status.json)"
+	: > "$FAKE_INNER_ORCH_CALL_LOG"
+
+	run "$BATCH_E2E_ORCH_COPY" --issues "901" --branch main \
+		--implement-followups
+
+	[[ "$status" -eq 0 ]] \
+		|| fail "run 2 exited $status, expected 0: $output"
+	jq -e '.issues[0].follow_ups == ["950"]' status.json > /dev/null \
+		|| fail "run 2 lost follow-up 950: $(< status.json)"
+	[[ "$(< "$FAKE_INNER_ORCH_CALL_LOG")" == $'901\n950' ]] \
+		|| fail "run 2 inner calls: $(< "$FAKE_INNER_ORCH_CALL_LOG")"
+	jq -e '[.issues[] | [.number, .status]]
+		== [["901", "completed"], ["950", "completed"]]' \
+		status.json > /dev/null \
+		|| fail "run 2 batch status: $(< status.json)"
+}
+
+# =============================================================================
 # #1280: an already_done parent is terminal for the primary loop
 # =============================================================================
 
@@ -9193,4 +9309,47 @@ _seed_parked_with_error() {
 	[[ "$(jq -c '[.status, has("error"), .error]' <<< "$row")" \
 		== '["completed",true,null]' ]] \
 		|| fail "summary still carries the error: $row"
+}
+
+# ---------------------------------------------------------------------------
+# #1279: process_issue() overwrote follow_ups on a re-run, so a parent that
+# reported an empty or different list erased the earlier numbers.
+# ---------------------------------------------------------------------------
+
+_load_record_follow_ups() {
+	local fn body
+	for fn in update_issue_field record_follow_ups; do
+		body=$(_extract_function_body "$fn" "$BATCH_ORCHESTRATOR_SCRIPT")
+		[[ -n "$body" ]] \
+			|| fail "$fn() not defined in batch-orchestrator.sh"
+		eval "$body"
+	done
+	STATUS_FILE="$TEST_TMP/status.json"
+	jq -n '{issues: [
+		{number: "1", follow_ups: ["100", "101"]},
+		{number: "2"}
+	]}' > "$STATUS_FILE"
+}
+
+@test "#1279: record_follow_ups keeps earlier numbers on an empty report" {
+	_load_record_follow_ups
+	record_follow_ups 1 '[]'
+	record_follow_ups 1 ''
+	[[ "$(jq -c '.issues[0].follow_ups' "$STATUS_FILE")" \
+		== '["100","101"]' ]]
+}
+
+@test "#1279: record_follow_ups unions without duplicates, per issue" {
+	_load_record_follow_ups
+	record_follow_ups 1 '["101","102"]'
+	record_follow_ups 2 '["200"]'
+	[[ "$(jq -c '[.issues[].follow_ups]' "$STATUS_FILE")" \
+		== '[["100","101","102"],["200"]]' ]]
+}
+
+@test "#1279: process_issue writes follow_ups only through the helper" {
+	local body
+	body=$(_extract_function_body process_issue "$BATCH_ORCHESTRATOR_SCRIPT")
+	[[ "$(grep -c 'record_follow_ups "\$issue_num"' <<< "$body")" -eq 3 ]]
+	[[ "$body" != *'"follow_ups" "$follow_ups"'* ]]
 }
