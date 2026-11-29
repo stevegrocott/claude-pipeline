@@ -805,6 +805,103 @@ _assert_950_deferred() {
 		|| fail "already_done rows not counted (got: $output)"
 }
 
+# --- Issue #1282: warn when a resume will not sweep carried follow-ups ---
+
+# Sources the real warn_unswept_followups() and writes the status.json of a
+# resumed batch 901,902. Not swept and not terminal: 952 (failed earlier, now
+# pending), 953 (pending) and 954 (recorded by a parent, no row yet).
+_setup_unswept_followups() {
+	local func_file="$TEST_TMP/warn_unswept_followups.bash"
+	_extract_function_body warn_unswept_followups \
+		"$BATCH_ORCHESTRATOR_SCRIPT" > "$func_file"
+	grep -q 'warn_unswept_followups' "$func_file" 2>/dev/null || return 1
+	# shellcheck disable=SC1090
+	source "$func_file"
+
+	: > "$TEST_TMP/log.out"
+	log() { printf '%s\n' "$*" >> "$TEST_TMP/log.out"; }
+	log_warn() { printf 'WARN: %s\n' "$*" >> "$TEST_TMP/log.out"; }
+	ISSUE_ARRAY=(901 902)
+	IMPLEMENT_FOLLOWUPS=false
+
+	jq -n '{
+		state: "running",
+		issues: [
+			{number: "901", status: "completed",
+				follow_ups: ["902", "950", "951", "952", "954", "955"]},
+			{number: "902", status: "pending", follow_ups: ["953"]},
+			{number: "950", status: "completed", follow_ups: []},
+			{number: "951", status: "already_implemented", follow_ups: []},
+			{number: "952", status: "pending", follow_ups: []},
+			{number: "953", status: "pending", follow_ups: []},
+			{number: "955", status: "already_done", follow_ups: []}
+		]
+	}' > "$STATUS_FILE"
+}
+
+@test "functional: warn_unswept_followups names only carried non-terminal follow-ups (#1282)" {
+	_setup_unswept_followups || fail "warn_unswept_followups() not found"
+
+	warn_unswept_followups
+
+	local warnings num
+	warnings=$(grep '^WARN: ' "$TEST_TMP/log.out") \
+		|| fail "no warning logged"
+	for num in 952 953 954; do
+		grep -qw "$num" <<< "$warnings" \
+			|| fail "warning does not name $num: $warnings"
+	done
+	# Terminal rows, and 902 which is a manifest issue.
+	for num in 902 950 951 955; do
+		refute grep -qw "$num" <<< "$warnings"
+	done
+	[[ "$warnings" == *"--implement-followups"* ]] \
+		|| fail "warning does not name the flag: $warnings"
+}
+
+@test "functional: warn_unswept_followups leaves status.json unchanged (#1282)" {
+	_setup_unswept_followups || fail "warn_unswept_followups() not found"
+	cp "$STATUS_FILE" "$TEST_TMP/status.before"
+
+	warn_unswept_followups || fail "warn_unswept_followups returned $?"
+
+	cmp "$TEST_TMP/status.before" "$STATUS_FILE" \
+		|| fail "status.json changed: $(< "$STATUS_FILE")"
+}
+
+@test "functional: warn_unswept_followups is silent with --implement-followups (#1282)" {
+	_setup_unswept_followups || fail "warn_unswept_followups() not found"
+	IMPLEMENT_FOLLOWUPS=true
+
+	warn_unswept_followups || fail "warn_unswept_followups returned $?"
+
+	refute grep -q 'WARN: ' "$TEST_TMP/log.out"
+}
+
+@test "functional: warn_unswept_followups is silent when all carried follow-ups are terminal (#1282)" {
+	_setup_unswept_followups || fail "warn_unswept_followups() not found"
+	jq '(.issues[] | select(.number == "952" or .number == "953")).status
+			= "completed"
+		| .issues[0].follow_ups -= ["954"]' "$STATUS_FILE" \
+		> "$STATUS_FILE.tmp" && mv "$STATUS_FILE.tmp" "$STATUS_FILE"
+
+	warn_unswept_followups || fail "warn_unswept_followups returned $?"
+
+	refute grep -q 'WARN: ' "$TEST_TMP/log.out"
+}
+
+@test "functional: warn_unswept_followups is silent on a fresh batch (#1282)" {
+	_setup_unswept_followups || fail "warn_unswept_followups() not found"
+	source_init_status
+	BRANCH="main"
+	rm -f "$STATUS_FILE"
+	init_status
+
+	warn_unswept_followups || fail "warn_unswept_followups returned $?"
+
+	refute grep -q 'WARN: ' "$TEST_TMP/log.out"
+}
+
 # --- Functional simulation ---
 #
 # Build a mock status.json with mixed issue statuses and verify that the
@@ -7057,6 +7154,48 @@ MOCK_CLAUDE
 		and .progress.completed == 3
 		and .progress.pending == 0
 		and .progress.skipped == 0' status.json > /dev/null \
+		|| fail "batch status: $(< status.json)"
+}
+
+# #1282: the resume warning, through the real script
+@test "real batch-orchestrator.sh: resume without --implement-followups warns about the pending follow-up (#1282)" {
+	_make_batch_e2e_scripts_copy
+	_install_fake_inner_orchestrator_api_halt
+	_install_batch_e2e_mocks
+	_init_batch_e2e_repo
+	# 940 completes in the sweep before 950 halts it.
+	_install_batch_e2e_claude_first_call_followups '["940","950"]'
+	export FAKE_INNER_ORCH_CALL_LOG="$TEST_TMP/inner-orch-calls.log"
+	export BATCH_WAIT_FOR_MERGE_MAX=0
+	export FAKE_HALT_ISSUE=950
+
+	run "$BATCH_E2E_ORCH_COPY" --issues "901" --branch main \
+		--implement-followups
+
+	[[ "$status" -eq 2 ]] \
+		|| fail "run 1 exited $status, expected 2: $output"
+	refute grep -q 'WARN: .*--implement-followups' <<< "$output"
+	export FAKE_HALT_ISSUE=none
+	: > "$FAKE_INNER_ORCH_CALL_LOG"
+
+	run "$BATCH_E2E_ORCH_COPY" --issues "901" --branch main
+
+	[[ "$status" -eq 0 ]] \
+		|| fail "run 2 exited $status, expected 0: $output"
+	local warnings
+	warnings=$(grep 'WARN: .*--implement-followups' <<< "$output") \
+		|| fail "run 2 logged no warning: $output"
+	# Drop the timestamp so its digits cannot match an issue number.
+	warnings=${warnings#*WARN: }
+	grep -qw '950' <<< "$warnings" \
+		|| fail "warning does not name 950: $warnings"
+	refute grep -qw '940' <<< "$warnings"
+	[[ ! -s "$FAKE_INNER_ORCH_CALL_LOG" ]] \
+		|| fail "run 2 inner calls: $(< "$FAKE_INNER_ORCH_CALL_LOG")"
+	jq -e '.state == "completed"
+		and ([.issues[] | [.number, .status]] == [["901", "completed"],
+			["940", "completed"], ["950", "pending"]])' \
+		status.json > /dev/null \
 		|| fail "batch status: $(< status.json)"
 }
 
