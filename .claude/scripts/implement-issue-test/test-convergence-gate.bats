@@ -946,6 +946,92 @@ _commit_in_docs_range() {
 	_expect_no_shared_task_promoted "docs_end_sha not an ancestor"
 }
 
+@test "_record_docs_sha: a second call on a later commit keeps the first SHA" {
+	# A resumed run re-runs the docs stage; the range must not move.
+	local first_sha
+	first_sha=$(git rev-parse HEAD)
+	_record_docs_sha docs_start_sha
+	_record_docs_sha docs_end_sha
+
+	git commit -q --allow-empty -m "later commit"
+	_record_docs_sha docs_start_sha
+	_record_docs_sha docs_end_sha
+
+	expect_glob "$(jq -r '.docs_start_sha' "$STATUS_FILE")" "$first_sha" \
+		"docs_start_sha keeps the first value"
+	expect_glob "$(jq -r '.docs_end_sha' "$STATUS_FILE")" "$first_sha" \
+		"docs_end_sha keeps the first value"
+}
+
+@test "_record_docs_sha: docs_start_sha and docs_end_sha are recorded independently" {
+	# As in a real run, the docs stage commits between the two markers.
+	local start_sha end_sha
+	start_sha=$(git rev-parse HEAD)
+	_record_docs_sha docs_start_sha
+	expect_glob "$(jq -r '.docs_end_sha // "unset"' "$STATUS_FILE")" 'unset' \
+		"recording the start leaves docs_end_sha unset"
+
+	git commit -q --allow-empty -m "docs commit"
+	end_sha=$(git rev-parse HEAD)
+	_record_docs_sha docs_end_sha
+
+	git commit -q --allow-empty -m "later commit"
+	_record_docs_sha docs_end_sha
+
+	expect_glob "$(jq -r '.docs_start_sha' "$STATUS_FILE")" "$start_sha" \
+		"recording the end leaves docs_start_sha alone"
+	expect_glob "$(jq -r '.docs_end_sha' "$STATUS_FILE")" "$end_sha" \
+		"docs_end_sha keeps its own first value"
+}
+
+@test "drift guard: docs_start_sha is recorded between docs stage start and the first docs-file run_stage" {
+	local call_line run_line started_line
+	call_line=$(grep -n '^ *_record_docs_sha "docs_start_sha"' \
+		"$ORCHESTRATOR_SCRIPT" | head -1 | cut -d: -f1)
+	run_line=$(grep -n '^ *run_stage "docs-file-' \
+		"$ORCHESTRATOR_SCRIPT" | head -1 | cut -d: -f1)
+
+	expect_ok "main() must record docs_start_sha" test -n "$call_line"
+	expect_ok "the docs-file run_stage must be present" test -n "$run_line"
+
+	# The skip branches start the docs stage too: take the start that is
+	# nearest above the docs-file run_stage.
+	started_line=$(grep -n '^ *set_stage_started "docs"' \
+		"$ORCHESTRATOR_SCRIPT" | cut -d: -f1 |
+		awk -v run="$run_line" '$1 < run { last = $1 } END { print last }')
+
+	expect_ok "the docs stage must be started before its first run_stage" \
+		test -n "$started_line"
+	expect_ok "docs_start_sha must be recorded after set_stage_started docs" \
+		test "$started_line" -lt "$call_line"
+	expect_ok "docs_start_sha must be recorded before the first docs-file run_stage" \
+		test "$call_line" -lt "$run_line"
+}
+
+@test "drift guard: docs_end_sha is recorded between the docs-commit run_stage and docs stage completion" {
+	local call_line run_line completed_line
+	call_line=$(grep -n '^ *_record_docs_sha "docs_end_sha"' \
+		"$ORCHESTRATOR_SCRIPT" | head -1 | cut -d: -f1)
+	run_line=$(grep -n '^ *run_stage "docs-commit"' \
+		"$ORCHESTRATOR_SCRIPT" | head -1 | cut -d: -f1)
+
+	expect_ok "main() must record docs_end_sha" test -n "$call_line"
+	expect_ok "the docs-commit run_stage must be present" test -n "$run_line"
+
+	# The skip branches complete the docs stage too: take the completion
+	# that is nearest below the docs-commit run_stage.
+	completed_line=$(grep -n '^ *set_stage_completed "docs"' \
+		"$ORCHESTRATOR_SCRIPT" | cut -d: -f1 |
+		awk -v run="$run_line" '$1 > run { print; exit }')
+
+	expect_ok "the docs stage must be completed after the docs-commit run_stage" \
+		test -n "$completed_line"
+	expect_ok "docs_end_sha must be recorded after the docs-commit run_stage" \
+		test "$run_line" -lt "$call_line"
+	expect_ok "docs_end_sha must be recorded before set_stage_completed docs" \
+		test "$call_line" -lt "$completed_line"
+}
+
 @test "reconcile: does not promote an evidenced task while the test suite is red this run" {
 	# Issue #620's proposed direction requires file evidence AND a green
 	# test suite before treating a failed task as satisfied.
