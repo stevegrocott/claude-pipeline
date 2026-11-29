@@ -963,6 +963,27 @@ _commit_in_docs_range() {
 		"docs_end_sha keeps the first value"
 }
 
+@test "_record_docs_sha: docs_start_sha and docs_end_sha are recorded independently" {
+	# As in a real run, the docs stage commits between the two markers.
+	local start_sha end_sha
+	start_sha=$(git rev-parse HEAD)
+	_record_docs_sha docs_start_sha
+	expect_glob "$(jq -r '.docs_end_sha // "unset"' "$STATUS_FILE")" 'unset' \
+		"recording the start leaves docs_end_sha unset"
+
+	git commit -q --allow-empty -m "docs commit"
+	end_sha=$(git rev-parse HEAD)
+	_record_docs_sha docs_end_sha
+
+	git commit -q --allow-empty -m "later commit"
+	_record_docs_sha docs_end_sha
+
+	expect_glob "$(jq -r '.docs_start_sha' "$STATUS_FILE")" "$start_sha" \
+		"recording the end leaves docs_start_sha alone"
+	expect_glob "$(jq -r '.docs_end_sha' "$STATUS_FILE")" "$end_sha" \
+		"docs_end_sha keeps its own first value"
+}
+
 @test "reconcile: does not promote an evidenced task while the test suite is red this run" {
 	# Issue #620's proposed direction requires file evidence AND a green
 	# test suite before treating a failed task as satisfied.
