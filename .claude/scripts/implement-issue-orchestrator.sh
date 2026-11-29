@@ -7659,6 +7659,15 @@ _record_docs_sha() {
 # the base branch is not evidence (issue #1266). Nor are the docs stage's own
 # commits, docs_start_sha..docs_end_sha (issue #1267).
 #
+# A path changed and then reverted after implement end still counts as touched,
+# even if it ends at its implement-end content (issue #1291). This is
+# intentional: the evidence is per commit, because a net diff from
+# implement_end_sha would count base-merge content and could not skip the docs
+# range. The net-diff check still applies: the caller must also pass
+# task_files_modified_on_branch() (base...HEAD), which rejects a task whose
+# declared paths have all been reverted to base. It needs only one of them to
+# differ.
+#
 # Arguments:
 #   $1.. - declared paths, already normalised (_task_declared_files()); one
 #          ending in "/" covers everything under it
