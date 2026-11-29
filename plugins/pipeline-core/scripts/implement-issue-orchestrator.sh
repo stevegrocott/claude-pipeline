@@ -7697,8 +7697,8 @@ _files_changed_since_implement_end() {
 	local -a changed=()
 	local f seen dup
 	while IFS= read -r -d '' f; do
-		# git log separates commits with extra NULs and repeats a path
-		# once per commit that touched it.
+		# git log repeats a path once per commit that touched it.
+		# The empty-entry guard is purely defensive.
 		[[ -n "$f" ]] || continue
 		dup=0
 		# ${a[@]+...}: bash 3.2 rejects an empty array under set -u
