@@ -984,6 +984,41 @@ _commit_in_docs_range() {
 		"docs_end_sha keeps its own first value"
 }
 
+# Issue #1295: a recorded docs_end_sha tells a resumed run that the docs
+# stage's work is done. The false cases require status 1 exactly, so a missing
+# helper (127) does not pass them.
+@test "_docs_end_recorded: true when docs_end_sha is set" {
+	_record_docs_sha docs_end_sha
+
+	expect_ok "a recorded docs_end_sha counts" _docs_end_recorded
+}
+
+@test "_docs_end_recorded: false when docs_end_sha is absent" {
+	expect_glob "$(jq -r 'has("docs_end_sha")' "$STATUS_FILE")" 'false' \
+		"precondition: init_status writes no docs_end_sha"
+
+	run _docs_end_recorded
+
+	expect_glob "$status" '1' "an absent docs_end_sha is not recorded"
+}
+
+@test "_docs_end_recorded: false when docs_end_sha is empty" {
+	status_json_write '.docs_end_sha = ""'
+
+	run _docs_end_recorded
+
+	expect_glob "$status" '1' "an empty docs_end_sha is not recorded"
+}
+
+@test "_docs_end_recorded: false when only docs_start_sha is set" {
+	# An interrupted docs stage leaves only the start marker.
+	_record_docs_sha docs_start_sha
+
+	run _docs_end_recorded
+
+	expect_glob "$status" '1' "the start marker alone is not an end"
+}
+
 @test "drift guard: docs_start_sha is recorded between docs stage start and the first docs-file run_stage" {
 	local call_line run_line started_line
 	call_line=$(grep -n '^ *_record_docs_sha "docs_start_sha"' \
