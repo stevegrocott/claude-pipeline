@@ -709,10 +709,11 @@ _expect_no_shared_task_promoted() {
 	if git diff --quiet "$BASE_BRANCH...HEAD" -- shared.sh; then
 		fail "shared.sh no longer counts as branch evidence"
 	fi
-	if git rev-parse -q --verify 'HEAD^2' > /dev/null ||
-		! git rev-parse -q --verify 'HEAD^1^2' > /dev/null; then
+	if git rev-parse -q --verify 'HEAD^2' > /dev/null; then
 		fail "expected an ordinary commit on top of the base merge"
 	fi
+	git rev-parse -q --verify 'HEAD^1^2' > /dev/null ||
+		fail "expected the base merge directly under HEAD"
 	expect_glob "$(git diff --name-only HEAD^1 HEAD)" 'other.sh' \
 		"the later commit changes only the unrelated file"
 
