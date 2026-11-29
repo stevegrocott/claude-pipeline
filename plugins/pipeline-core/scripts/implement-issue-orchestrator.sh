@@ -7650,6 +7650,22 @@ _record_docs_sha() {
 	sync_status_to_log
 }
 
+# _docs_end_recorded() — true when status.json already records the end of the
+# docs stage's commit range, so docs work must not run again: _record_docs_sha
+# would keep the old end marker and a new docs commit would land after it
+# (issue #1295).
+#
+# Globals:
+#   STATUS_FILE - read .docs_end_sha
+# Returns:
+#   0 when .docs_end_sha is a non-empty string; 1 otherwise, including a
+#   missing or unreadable status file
+_docs_end_recorded() {
+	local sha
+	sha=$(jq -r '.docs_end_sha | strings' "$STATUS_FILE" 2>/dev/null)
+	[[ -n "$sha" ]]
+}
+
 # _files_changed_since_implement_end() — true only when status.json records an
 # implement_end_sha that resolves to an ancestor of HEAD AND every given path
 # was touched by a non-merge first-parent commit after it (issue #1009). A
@@ -16449,6 +16465,11 @@ The pipeline is proceeding to PR creation. Once you have triggered and confirmed
     # -------------------------------------------------------------------------
     if [[ -n "$RESUME_MODE" ]] && is_stage_completed "docs"; then
         log "Skipping docs stage (already completed)"
+    elif _docs_end_recorded; then
+        # Issue #1295: killed after the end marker but before completion.
+        # Re-running docs would commit past docs_end_sha.
+        log "Skipping docs stage (docs_end_sha already recorded)"
+        set_stage_completed "docs"
     else
         if ! should_run_docs_stage "$branch_scope"; then
             log "Skipping docs stage: no TypeScript/React files changed (scope: $branch_scope)"

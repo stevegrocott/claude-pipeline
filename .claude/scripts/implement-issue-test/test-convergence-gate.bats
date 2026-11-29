@@ -984,6 +984,41 @@ _commit_in_docs_range() {
 		"docs_end_sha keeps its own first value"
 }
 
+# Issue #1295: a recorded docs_end_sha tells a resumed run that the docs
+# stage's work is done. The false cases require status 1 exactly, so a missing
+# helper (127) does not pass them.
+@test "_docs_end_recorded: true when docs_end_sha is set" {
+	_record_docs_sha docs_end_sha
+
+	expect_ok "a recorded docs_end_sha counts" _docs_end_recorded
+}
+
+@test "_docs_end_recorded: false when docs_end_sha is absent" {
+	expect_glob "$(jq -r 'has("docs_end_sha")' "$STATUS_FILE")" 'false' \
+		"precondition: init_status writes no docs_end_sha"
+
+	run _docs_end_recorded
+
+	expect_glob "$status" '1' "an absent docs_end_sha is not recorded"
+}
+
+@test "_docs_end_recorded: false when docs_end_sha is empty" {
+	status_json_write '.docs_end_sha = ""'
+
+	run _docs_end_recorded
+
+	expect_glob "$status" '1' "an empty docs_end_sha is not recorded"
+}
+
+@test "_docs_end_recorded: false when only docs_start_sha is set" {
+	# An interrupted docs stage leaves only the start marker.
+	_record_docs_sha docs_start_sha
+
+	run _docs_end_recorded
+
+	expect_glob "$status" '1' "the start marker alone is not an end"
+}
+
 @test "drift guard: docs_start_sha is recorded between docs stage start and the first docs-file run_stage" {
 	local call_line run_line started_line
 	call_line=$(grep -n '^ *_record_docs_sha "docs_start_sha"' \
@@ -1030,6 +1065,36 @@ _commit_in_docs_range() {
 		test "$run_line" -lt "$call_line"
 	expect_ok "docs_end_sha must be recorded before set_stage_completed docs" \
 		test "$call_line" -lt "$completed_line"
+}
+
+# Issue #1295: once the docs range has ended, main() must complete the docs
+# stage without running it again.
+@test "drift guard: the _docs_end_recorded branch precedes docs_start_sha and completes docs without run_stage" {
+	local branch_line start_line body
+	branch_line=$(grep -nE '^ *(el)?if .*_docs_end_recorded' \
+		"$ORCHESTRATOR_SCRIPT" | head -1 | cut -d: -f1)
+	start_line=$(grep -n '^ *_record_docs_sha "docs_start_sha"' \
+		"$ORCHESTRATOR_SCRIPT" | head -1 | cut -d: -f1)
+
+	expect_ok "main() must branch on _docs_end_recorded" test -n "$branch_line"
+	expect_ok "main() must record docs_start_sha" test -n "$start_line"
+	expect_ok "the _docs_end_recorded branch must precede docs_start_sha" \
+		test "$branch_line" -lt "$start_line"
+
+	# The branch body ends at the next elif/else/fi with the same indent.
+	# Comment lines are dropped so prose cannot satisfy or fail the checks.
+	body=$(awk -v first="$branch_line" '
+		NR < first { next }
+		NR == first { match($0, /^[ \t]*/); indent = substr($0, 1, RLENGTH); next }
+		index($0, indent) == 1 &&
+			substr($0, length(indent) + 1) ~ /^(elif|else|fi)([ ;]|$)/ { exit }
+		!/^[ \t]*#/ { print }
+	' "$ORCHESTRATOR_SCRIPT")
+
+	expect_ok "the branch must mark the docs stage completed" \
+		grep -qE '^ *set_stage_completed "docs"' <<< "$body"
+	expect_not_ok "the branch must not call run_stage" \
+		grep -qw 'run_stage' <<< "$body"
 }
 
 @test "reconcile: does not promote an evidenced task while the test suite is red this run" {
