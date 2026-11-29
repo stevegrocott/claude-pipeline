@@ -682,6 +682,44 @@ _expect_no_shared_task_promoted() {
 	_expect_no_shared_task_promoted "changed only by a base merge"
 }
 
+@test "reconcile: a base merge plus an unrelated later commit promotes no sibling" {
+	_seed_shared_file_failed_tasks
+	_record_implement_end
+
+	git checkout -q "$BASE_BRANCH"
+	echo "base edit" > shared.sh
+	git add shared.sh
+	git commit -q -m "base branch edits shared.sh"
+	git checkout -q feature
+	# Keep both sides' lines, so the merge is clean and the merged file
+	# still differs from the base as well as from implement_end_sha.
+	echo "shared.sh merge=union" > .git/info/attributes
+	git merge -q --no-ff -m "merge base into feature" "$BASE_BRANCH"
+
+	echo "other" > other.sh
+	git add other.sh
+	git commit -q -m "later stage changes an unrelated file"
+
+	# Preconditions: the merge changed shared.sh, it is still branch
+	# evidence, and an ordinary commit to another file follows the merge.
+	if git diff --quiet "$(jq -r '.implement_end_sha' "$STATUS_FILE")" HEAD \
+		-- shared.sh; then
+		fail "the base merge did not change shared.sh after implement end"
+	fi
+	if git diff --quiet "$BASE_BRANCH...HEAD" -- shared.sh; then
+		fail "shared.sh no longer counts as branch evidence"
+	fi
+	if git rev-parse -q --verify 'HEAD^2' > /dev/null; then
+		fail "expected an ordinary commit on top of the base merge"
+	fi
+	git rev-parse -q --verify 'HEAD^1^2' > /dev/null ||
+		fail "expected the base merge directly under HEAD"
+	expect_glob "$(git diff --name-only HEAD^1 HEAD)" 'other.sh' \
+		"the later commit changes only the unrelated file"
+
+	_expect_no_shared_task_promoted "base merge then an unrelated commit"
+}
+
 @test "reconcile: without implement_end_sha no sibling is promoted" {
 	_seed_shared_file_failed_tasks
 	_commit_after_implement
