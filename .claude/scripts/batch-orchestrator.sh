@@ -769,6 +769,7 @@ init_status() {
                        number: $num,
                        is_parent: $is_parent,
                        status: (if .status == "completed"
+                                   or .status == "already_done"
                                    or .status == "already_implemented"
                                 then .status else "pending" end),
                        follow_ups:
@@ -843,6 +844,7 @@ init_status() {
     local completed_count
     completed_count=$(printf '%s' "$issues_json" \
         | jq '[.[] | select(.status == "completed"
+                            or .status == "already_done"
                             or .status == "already_implemented")] | length')
 
     jq -n \
@@ -922,7 +924,8 @@ update_issue_field() {
 update_progress() {
     jq '.progress.completed =
             ([.issues[] | select(.status == "completed"
-                or .status == "already_done")] | length) |
+                or .status == "already_done"
+                or .status == "already_implemented")] | length) |
         .progress.failed =
             ([.issues[] | select(.status == "failed")] | length) |
         .progress.skipped =
@@ -2915,7 +2918,7 @@ sweep_implement_followups() {
 			'.issues[] | select(.number == $num) | .status' \
 			"$STATUS_FILE" 2>/dev/null) || row_status=""
 		case "$row_status" in
-			completed|already_implemented)
+			completed|already_done|already_implemented)
 				log "Sweep: #$issue_num row is $row_status — skipping"
 				continue
 				;;
@@ -3354,11 +3357,18 @@ consecutive_failures=0
 exit_code=0
 
 for issue in "${ISSUE_ARRAY[@]}"; do
-    # Check idempotency - skip if already completed in a previous run
+    # Check idempotency - skip if a previous run left a terminal status
+    # (issue #1280). already_implemented is the legacy name of already_done.
     current_status=$(jq -r --arg num "$issue" '.issues[] | select(.number == $num) | .status' "$STATUS_FILE")
 
     if [[ "$current_status" == "completed" ]]; then
         log "Skipping issue #$issue (already completed)"
+        continue
+    fi
+
+    if [[ "$current_status" == "already_done" \
+        || "$current_status" == "already_implemented" ]]; then
+        log "Skipping issue #$issue (already resolved: row is $current_status)"
         continue
     fi
 
