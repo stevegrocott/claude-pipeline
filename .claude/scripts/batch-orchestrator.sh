@@ -3003,6 +3003,30 @@ sweep_implement_followups() {
 	log "Sweep: done"
 }
 
+# Warn when a resume carries follow-ups that this run will not sweep
+# (issue #1282): without --implement-followups nothing reads them again, and
+# the batch can still finish completed. Lists the numbers the sweep would act
+# on: recorded follow_ups, outside the manifest, with no terminal row.
+# Advisory only: never changes status.json or the exit code.
+warn_unswept_followups() {
+	[[ "$IMPLEMENT_FOLLOWUPS" == true ]] && return 0
+
+	local unswept
+	unswept=$(jq -r --arg manifest "${ISSUE_ARRAY[*]}" '
+		[.issues[]
+		 | select(.status == "completed"
+		          or .status == "already_done"
+		          or .status == "already_implemented")
+		 | .number] as $finished
+		| ([.issues[].follow_ups[]? | strings] | unique)
+		  - ($manifest | split(" ")) - $finished
+		| map("#" + .) | join(" ")' "$STATUS_FILE" 2>/dev/null) || return 0
+	[[ -n "$unswept" ]] || return 0
+
+	log_warn "Resume: follow-up issue(s) pending and not swept: $unswept." \
+		"Relaunch with --implement-followups to implement them."
+}
+
 # =============================================================================
 # WAIT FOR THE PREVIOUS PR TO MERGE (issue #861)
 # =============================================================================
@@ -3338,6 +3362,7 @@ emit_event "batch_start" "total_issues:=${#ISSUE_ARRAY[@]}" "branch=$BRANCH"
 BATCH_START_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
 init_status
+warn_unswept_followups
 
 # Pre-flight usage check. When the user has configured CLAUDE_USAGE_SESSION_KEY,
 # log current per-model utilization + reset times so operators can see at a
