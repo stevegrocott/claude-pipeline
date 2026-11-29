@@ -3368,7 +3368,7 @@ for issue in "${ISSUE_ARRAY[@]}"; do
 
     if [[ "$current_status" == "already_done" \
         || "$current_status" == "already_implemented" ]]; then
-        log "Skipping issue #$issue (row is $current_status)"
+        log "Skipping issue #$issue (already resolved: row is $current_status)"
         continue
     fi
 
