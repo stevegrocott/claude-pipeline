@@ -1067,6 +1067,36 @@ _commit_in_docs_range() {
 		test "$call_line" -lt "$completed_line"
 }
 
+# Issue #1295: once the docs range has ended, main() must complete the docs
+# stage without running it again.
+@test "drift guard: the _docs_end_recorded branch precedes docs_start_sha and completes docs without run_stage" {
+	local branch_line start_line body
+	branch_line=$(grep -nE '^ *(el)?if .*_docs_end_recorded' \
+		"$ORCHESTRATOR_SCRIPT" | head -1 | cut -d: -f1)
+	start_line=$(grep -n '^ *_record_docs_sha "docs_start_sha"' \
+		"$ORCHESTRATOR_SCRIPT" | head -1 | cut -d: -f1)
+
+	expect_ok "main() must branch on _docs_end_recorded" test -n "$branch_line"
+	expect_ok "main() must record docs_start_sha" test -n "$start_line"
+	expect_ok "the _docs_end_recorded branch must precede docs_start_sha" \
+		test "$branch_line" -lt "$start_line"
+
+	# The branch body ends at the next elif/else/fi with the same indent.
+	# Comment lines are dropped so prose cannot satisfy or fail the checks.
+	body=$(awk -v first="$branch_line" '
+		NR < first { next }
+		NR == first { match($0, /^[ \t]*/); indent = substr($0, 1, RLENGTH); next }
+		index($0, indent) == 1 &&
+			substr($0, length(indent) + 1) ~ /^(elif|else|fi)([ ;]|$)/ { exit }
+		!/^[ \t]*#/ { print }
+	' "$ORCHESTRATOR_SCRIPT")
+
+	expect_ok "the branch must mark the docs stage completed" \
+		grep -qE '^ *set_stage_completed "docs"' <<< "$body"
+	expect_not_ok "the branch must not call run_stage" \
+		grep -qw 'run_stage' <<< "$body"
+}
+
 @test "reconcile: does not promote an evidenced task while the test suite is red this run" {
 	# Issue #620's proposed direction requires file evidence AND a green
 	# test suite before treating a failed task as satisfied.
