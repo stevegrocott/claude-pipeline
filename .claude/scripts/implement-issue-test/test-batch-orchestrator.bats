@@ -9194,3 +9194,46 @@ _seed_parked_with_error() {
 		== '["completed",true,null]' ]] \
 		|| fail "summary still carries the error: $row"
 }
+
+# ---------------------------------------------------------------------------
+# #1279: process_issue() overwrote follow_ups on a re-run, so a parent that
+# reported an empty or different list erased the earlier numbers.
+# ---------------------------------------------------------------------------
+
+_load_record_follow_ups() {
+	local fn body
+	for fn in update_issue_field record_follow_ups; do
+		body=$(_extract_function_body "$fn" "$BATCH_ORCHESTRATOR_SCRIPT")
+		[[ -n "$body" ]] \
+			|| fail "$fn() not defined in batch-orchestrator.sh"
+		eval "$body"
+	done
+	STATUS_FILE="$TEST_TMP/status.json"
+	jq -n '{issues: [
+		{number: "1", follow_ups: ["100", "101"]},
+		{number: "2"}
+	]}' > "$STATUS_FILE"
+}
+
+@test "#1279: record_follow_ups keeps earlier numbers on an empty report" {
+	_load_record_follow_ups
+	record_follow_ups 1 '[]'
+	record_follow_ups 1 ''
+	[[ "$(jq -c '.issues[0].follow_ups' "$STATUS_FILE")" \
+		== '["100","101"]' ]]
+}
+
+@test "#1279: record_follow_ups unions without duplicates, per issue" {
+	_load_record_follow_ups
+	record_follow_ups 1 '["101","102"]'
+	record_follow_ups 2 '["200"]'
+	[[ "$(jq -c '[.issues[].follow_ups]' "$STATUS_FILE")" \
+		== '[["100","101","102"],["200"]]' ]]
+}
+
+@test "#1279: process_issue writes follow_ups only through the helper" {
+	local body
+	body=$(_extract_function_body process_issue "$BATCH_ORCHESTRATOR_SCRIPT")
+	[[ "$(grep -c 'record_follow_ups "\$issue_num"' <<< "$body")" -eq 3 ]]
+	[[ "$body" != *'"follow_ups" "$follow_ups"'* ]]
+}
