@@ -984,6 +984,30 @@ _commit_in_docs_range() {
 		"docs_end_sha keeps its own first value"
 }
 
+@test "drift guard: docs_start_sha is recorded between docs stage start and the first docs-file run_stage" {
+	local call_line run_line started_line
+	call_line=$(grep -n '^ *_record_docs_sha "docs_start_sha"' \
+		"$ORCHESTRATOR_SCRIPT" | head -1 | cut -d: -f1)
+	run_line=$(grep -n '^ *run_stage "docs-file-' \
+		"$ORCHESTRATOR_SCRIPT" | head -1 | cut -d: -f1)
+
+	expect_ok "main() must record docs_start_sha" test -n "$call_line"
+	expect_ok "the docs-file run_stage must be present" test -n "$run_line"
+
+	# The skip branches start the docs stage too: take the start that is
+	# nearest above the docs-file run_stage.
+	started_line=$(grep -n '^ *set_stage_started "docs"' \
+		"$ORCHESTRATOR_SCRIPT" | cut -d: -f1 |
+		awk -v run="$run_line" '$1 < run { last = $1 } END { print last }')
+
+	expect_ok "the docs stage must be started before its first run_stage" \
+		test -n "$started_line"
+	expect_ok "docs_start_sha must be recorded after set_stage_started docs" \
+		test "$started_line" -lt "$call_line"
+	expect_ok "docs_start_sha must be recorded before the first docs-file run_stage" \
+		test "$call_line" -lt "$run_line"
+}
+
 @test "reconcile: does not promote an evidenced task while the test suite is red this run" {
 	# Issue #620's proposed direction requires file evidence AND a green
 	# test suite before treating a failed task as satisfied.
