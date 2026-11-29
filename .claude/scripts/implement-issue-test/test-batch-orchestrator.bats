@@ -7849,8 +7849,10 @@ _run_outcome_arm() {
 	_run_state_dispatch "error" 99 "pr_review" "$_I949_REASON" "$_I949_HALT"
 	[[ "$d_status" == "api_error" ]] || fail "dispatch status: $d_status"
 
-	# The merged PR differs from the dispatched one, so only the reconciled
-	# number satisfies the assertion.
+	# The error dispatch arm never reads a PR number, so set the dispatched
+	# one here. The merged PR differs from it, so only the reconciled number
+	# satisfies the assertion (#1288).
+	d_pr=99
 	STUB_MERGED_PR=77 _run_outcome_arm
 	[[ "$o_rc" == "0" ]] || fail "rc: $o_rc"
 	[[ -z "$o_terminal" ]] || fail "terminal: $o_terminal"
