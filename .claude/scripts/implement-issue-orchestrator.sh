@@ -7650,6 +7650,22 @@ _record_docs_sha() {
 	sync_status_to_log
 }
 
+# _docs_end_recorded() — true when status.json already records the end of the
+# docs stage's commit range, so docs work must not run again: _record_docs_sha
+# would keep the old end marker and a new docs commit would land after it
+# (issue #1295).
+#
+# Globals:
+#   STATUS_FILE - read .docs_end_sha
+# Returns:
+#   0 when .docs_end_sha is a non-empty string; 1 otherwise, including a
+#   missing or unreadable status file
+_docs_end_recorded() {
+	local sha
+	sha=$(jq -r '.docs_end_sha | strings' "$STATUS_FILE" 2>/dev/null)
+	[[ -n "$sha" ]]
+}
+
 # _files_changed_since_implement_end() — true only when status.json records an
 # implement_end_sha that resolves to an ancestor of HEAD AND every given path
 # was touched by a non-merge first-parent commit after it (issue #1009). A
