@@ -740,6 +740,28 @@ _seed_followup_status() {
 		|| fail "mismatch did not reset follow-up state (got: $output)"
 }
 
+# process_issue writes already_done, not already_implemented, as the row
+# status of an already-implemented issue (#1280).
+@test "functional: init_status resume keeps already_done rows and counts them (#1280)" {
+	source_init_status
+	_seed_followup_status
+	jq '(.issues[] | select(.number == "1" or .number == "950")).status
+			= "already_done"' "$STATUS_FILE" > "$STATUS_FILE.tmp" \
+		&& mv "$STATUS_FILE.tmp" "$STATUS_FILE"
+
+	init_status
+
+	run jq -c '[.issues[] | select(.number == "1" or .number == "950")
+		| [.number, .status]]' "$STATUS_FILE"
+	[[ "$output" == '[["1","already_done"],["950","already_done"]]' ]] \
+		|| fail "already_done rows not kept (got: $output)"
+
+	# 1 and 950 (already_done) plus 951 (already_implemented).
+	run jq -c '.progress | [.total, .completed, .pending]' "$STATUS_FILE"
+	[[ "$output" == '[6,3,3]' ]] \
+		|| fail "already_done rows not counted (got: $output)"
+}
+
 # --- Functional simulation ---
 #
 # Build a mock status.json with mixed issue statuses and verify that the
@@ -3397,6 +3419,41 @@ source_sweep_implement_followups() {
 		|| fail "no skip log for #101"
 	jq -e '.progress.total == 4' "$STATUS_FILE" > /dev/null \
 		|| fail "batch status: $(< "$STATUS_FILE")"
+}
+
+@test "sweep_implement_followups skips a follow-up row already already_done (#1280)" {
+	source_sweep_implement_followups \
+		|| fail "sweep_implement_followups() not found"
+
+	local MAX_FOLLOWUP_DEPTH=1 ENRICH_FOLLOWUPS=true
+	local _PREFLIGHT_SKIPPED=false _TERMINAL_STATUS=""
+	ISSUE_ARRAY=(1)
+
+	cat > "$STATUS_FILE" <<-'JSON'
+	{
+	  "progress": {"total": 3, "pending": 1, "completed": 2, "failed": 0},
+	  "issues": [
+	    {"number": "1", "status": "completed",
+	     "follow_ups": ["100", "102"]},
+	    {"number": "100", "status": "already_done", "follow_ups": []},
+	    {"number": "102", "status": "pending", "follow_ups": []}
+	  ]
+	}
+	JSON
+
+	log()      { printf '%s\n' "$*" >> "$TEST_TMP/log.out"; }
+	log_warn() { :; }
+	process_issue() {
+		printf '%s\n' "$1" >> "$TEST_TMP/process_issue.calls"
+		return 0
+	}
+
+	sweep_implement_followups
+
+	[[ "$(< "$TEST_TMP/process_issue.calls")" == "102" ]] \
+		|| fail "processed: $(< "$TEST_TMP/process_issue.calls")"
+	grep -q '#100 row is already_done' "$TEST_TMP/log.out" \
+		|| fail "no skip log for #100"
 }
 
 @test "sweep_implement_followups: an API-error halt stops the sweep and counts no failure (#949)" {
@@ -6958,6 +7015,72 @@ MOCK_CLAUDE
 		and .progress.pending == 0
 		and .progress.skipped == 0' status.json > /dev/null \
 		|| fail "batch status: $(< status.json)"
+}
+
+# =============================================================================
+# #1280: an already_done parent is terminal for the primary loop
+# =============================================================================
+
+# Replaces the copy's implement-issue-orchestrator.sh with a fake that reports
+# issue 901 as already_implemented, which process_issue() records as an
+# already_done row. Every other issue completes with a PR.
+_install_fake_inner_orchestrator_already_implemented() {
+	cat > "$BATCH_E2E_SCRIPTS_COPY/implement-issue-orchestrator.sh" << 'FAKE_ORCH'
+#!/usr/bin/env bash
+set -uo pipefail
+issue_num=""
+status_file=""
+while [[ $# -gt 0 ]]; do
+	case "$1" in
+		--issue) issue_num="$2"; shift 2 ;;
+		--status-file) status_file="$2"; shift 2 ;;
+		*) shift ;;
+	esac
+done
+
+printf '%s\n' "$issue_num" >> "$FAKE_INNER_ORCH_CALL_LOG"
+
+if [[ "$issue_num" == "901" ]]; then
+	jq -n '{state: "already_implemented",
+		cost_summary: {total_cost_usd: 0}}' > "$status_file"
+	exit 0
+fi
+
+jq -n '{state: "completed", stages: {pr: {pr_number: 101}},
+	cost_summary: {total_cost_usd: 0}}' > "$status_file"
+FAKE_ORCH
+	chmod +x "$BATCH_E2E_SCRIPTS_COPY/implement-issue-orchestrator.sh"
+}
+
+@test "real batch-orchestrator.sh: resume does not re-run an already_done parent (#1280)" {
+	_make_batch_e2e_scripts_copy
+	_install_fake_inner_orchestrator_already_implemented
+	_install_batch_e2e_mocks
+	_init_batch_e2e_repo
+	export FAKE_INNER_ORCH_CALL_LOG="$TEST_TMP/inner-orch-calls.log"
+	export BATCH_WAIT_FOR_MERGE_MAX=0
+
+	run "$BATCH_E2E_ORCH_COPY" --issues "901,902" --branch main
+
+	[[ "$status" -eq 0 ]] \
+		|| fail "run 1 exited $status, expected 0: $output"
+	jq -e '.issues[0].status == "already_done"' status.json > /dev/null \
+		|| fail "run 1 batch status: $(< status.json)"
+	: > "$FAKE_INNER_ORCH_CALL_LOG"
+
+	run "$BATCH_E2E_ORCH_COPY" --issues "901,902" --branch main
+
+	[[ "$status" -eq 0 ]] \
+		|| fail "run 2 exited $status, expected 0: $output"
+	[[ -z "$(< "$FAKE_INNER_ORCH_CALL_LOG")" ]] \
+		|| fail "run 2 inner calls: $(< "$FAKE_INNER_ORCH_CALL_LOG")"
+	[[ "$output" == *"Skipping issue #901 (already"* ]] \
+		|| fail "no skip log for #901: $output"
+	jq -e '[.issues[] | [.number, .status]]
+			== [["901", "already_done"], ["902", "completed"]]
+		and .progress.completed == 2
+		and .progress.pending == 0' status.json > /dev/null \
+		|| fail "run 2 batch status: $(< status.json)"
 }
 
 # =============================================================================
