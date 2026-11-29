@@ -1008,6 +1008,30 @@ _commit_in_docs_range() {
 		test "$call_line" -lt "$run_line"
 }
 
+@test "drift guard: docs_end_sha is recorded between the docs-commit run_stage and docs stage completion" {
+	local call_line run_line completed_line
+	call_line=$(grep -n '^ *_record_docs_sha "docs_end_sha"' \
+		"$ORCHESTRATOR_SCRIPT" | head -1 | cut -d: -f1)
+	run_line=$(grep -n '^ *run_stage "docs-commit"' \
+		"$ORCHESTRATOR_SCRIPT" | head -1 | cut -d: -f1)
+
+	expect_ok "main() must record docs_end_sha" test -n "$call_line"
+	expect_ok "the docs-commit run_stage must be present" test -n "$run_line"
+
+	# The skip branches complete the docs stage too: take the completion
+	# that is nearest below the docs-commit run_stage.
+	completed_line=$(grep -n '^ *set_stage_completed "docs"' \
+		"$ORCHESTRATOR_SCRIPT" | cut -d: -f1 |
+		awk -v run="$run_line" '$1 > run { print; exit }')
+
+	expect_ok "the docs stage must be completed after the docs-commit run_stage" \
+		test -n "$completed_line"
+	expect_ok "docs_end_sha must be recorded after the docs-commit run_stage" \
+		test "$run_line" -lt "$call_line"
+	expect_ok "docs_end_sha must be recorded before set_stage_completed docs" \
+		test "$call_line" -lt "$completed_line"
+}
+
 @test "reconcile: does not promote an evidenced task while the test suite is red this run" {
 	# Issue #620's proposed direction requires file evidence AND a green
 	# test suite before treating a failed task as satisfied.
