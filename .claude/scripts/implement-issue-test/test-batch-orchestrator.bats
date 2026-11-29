@@ -740,6 +740,49 @@ _seed_followup_status() {
 		|| fail "mismatch did not reset follow-up state (got: $output)"
 }
 
+# --- Issue #1281: depth-2 numbers are kept in deferred_follow_ups ---
+
+# Asserts row 950 holds 990 only in deferred_follow_ups.
+_assert_950_deferred() {
+	run jq -c '.issues[] | select(.number == "950")
+		| [.follow_ups, .deferred_follow_ups]' "$STATUS_FILE"
+	[[ "$output" == '[[],["990"]]' ]] \
+		|| fail "row 950 did not defer 990 (got: $output)"
+}
+
+@test "functional: init_status resume moves depth-2 numbers to deferred_follow_ups (#1281)" {
+	source_init_status
+	_seed_followup_status
+
+	init_status
+
+	_assert_950_deferred
+}
+
+@test "functional: init_status second resume keeps deferred_follow_ups (#1281)" {
+	source_init_status
+	_seed_followup_status
+
+	init_status
+	init_status
+
+	_assert_950_deferred
+}
+
+@test "functional: init_status fingerprint mismatch clears deferred_follow_ups (#1281)" {
+	source_init_status
+	_seed_followup_status
+	init_status
+	_assert_950_deferred
+
+	BRANCH="develop"
+	init_status
+
+	run jq -c '[.issues[] | [.number, .deferred_follow_ups]]' "$STATUS_FILE"
+	[[ "$output" == '[["1",[]],["2",[]]]' ]] \
+		|| fail "mismatch did not clear deferred_follow_ups (got: $output)"
+}
+
 # process_issue writes already_done, not already_implemented, as the row
 # status of an already-implemented issue (#1280).
 @test "functional: init_status resume keeps already_done rows and counts them (#1280)" {

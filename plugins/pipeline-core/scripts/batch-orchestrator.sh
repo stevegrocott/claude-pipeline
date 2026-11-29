@@ -758,8 +758,9 @@ init_status() {
                 "$STATUS_FILE" 2>/dev/null)
             # Carry over every prior row. Only terminal statuses survive;
             # the rest become pending so they re-run on resume. A row outside
-            # the manifest is a follow-up row: its own follow_ups are depth-2
-            # and are dropped, or the sweep would implement them.
+            # the manifest is a follow-up row: its own follow_ups are depth-2,
+            # so they move to deferred_follow_ups (issue #1281), which the
+            # sweep never reads, or it would implement them.
             prior_rows=$(jq -c --arg manifest "${ISSUE_ARRAY[*]}" '
                 ($manifest | split(" ")) as $parents
                 | [.issues[]?
@@ -773,7 +774,12 @@ init_status() {
                                    or .status == "already_implemented"
                                 then .status else "pending" end),
                        follow_ups:
-                           (if $is_parent then .follow_ups // [] else [] end)
+                           (if $is_parent then .follow_ups // [] else [] end),
+                       deferred_follow_ups:
+                           (if $is_parent then []
+                            else (.follow_ups // [])
+                                + (.deferred_follow_ups // []) | unique
+                            end)
                      }]' "$STATUS_FILE" 2>/dev/null) || prior_rows="[]"
             if [[ -z "$prior_rows" ]]; then
                 prior_rows="[]"
@@ -819,7 +825,8 @@ init_status() {
         local prior
         prior=$(printf '%s' "$prior_rows" \
             | jq -c --arg num "$issue" 'map(select(.number == $num))
-                | first // {status: "pending", follow_ups: []}')
+                | first // {status: "pending", follow_ups: [],
+                    deferred_follow_ups: []}')
         issues_json=$(printf '%s' "$issues_json" \
             | jq --arg num "$issue" --argjson prior "$prior" '. + [{
             "number": $num,
@@ -829,6 +836,7 @@ init_status() {
             "session_id": null,
             "error": null,
             "follow_ups": $prior.follow_ups,
+            "deferred_follow_ups": $prior.deferred_follow_ups,
             "deploy_verify_failed": false,
             "started_at": null,
             "stage_started_at": null,
