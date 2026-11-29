@@ -7438,6 +7438,32 @@ _run_outcome_arm() {
 		|| fail "batch status: $(cat "$o_status_file")"
 }
 
+@test "i949: a reconciled API-error halt also logs the API-error reason (#1286)" {
+	_run_state_dispatch "error" 99 "pr_review" "$_I949_REASON" "$_I949_HALT"
+	[[ "$d_status" == "api_error" ]] || fail "dispatch status: $d_status"
+
+	STUB_MERGED_PR=77 _run_outcome_arm
+
+	local logged
+	logged=$(< "$o_log_file")
+	[[ "$logged" == *"reported failure reconciled — PR #77 already merged"* ]] \
+		|| fail "no reconcile line: $logged"
+	[[ "$logged" == *"$_I949_REASON"* ]] || fail "reason not logged: $logged"
+}
+
+@test "i949: a reconciled plain failure logs no API-error line (#1286)" {
+	_run_state_dispatch "error" "" "implement" "tests failed"
+	[[ "$d_status" == "error" ]] || fail "dispatch status: $d_status"
+
+	STUB_MERGED_PR=77 _run_outcome_arm
+
+	local logged
+	logged=$(< "$o_log_file")
+	[[ "$logged" == *"reported failure reconciled — PR #77 already merged"* ]] \
+		|| fail "no reconcile line: $logged"
+	[[ "$logged" != *"API error"* ]] || fail "API-error line: $logged"
+}
+
 @test "i949: state error without api_error_halt is still a plain failure" {
 	# The reason text alone must not trigger the halt path.
 	_run_state_dispatch "error" "" "implement" "$_I949_REASON"
