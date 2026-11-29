@@ -656,6 +656,25 @@ _expect_no_shared_task_promoted() {
 	_expect_no_shared_task_promoted "changed only during implement"
 }
 
+@test "reconcile: a shared file changed then reverted after implement_end_sha still promotes every sibling" {
+	# The commits are the evidence, not the net diff: a later stage worked
+	# on the file even though it ends where implement left it.
+	_seed_shared_file_failed_tasks
+	_record_implement_end
+	_commit_after_implement
+	git revert --no-edit HEAD > /dev/null
+
+	# Precondition: an endpoint diff from implement end sees no change.
+	git diff --quiet "$(jq -r '.implement_end_sha' "$STATUS_FILE")" HEAD \
+		-- shared.sh ||
+		fail "shared.sh was not restored to its implement-end content"
+
+	expect_glob "$(reconcile_failed_tasks_with_branch_evidence "$BASE_BRANCH")" \
+		'3' "touched-then-reverted still counts"
+	expect_glob "$(jq -r '[.tasks[].status] | join(",")' "$STATUS_FILE")" \
+		'completed,completed,completed' "every sibling is promoted"
+}
+
 @test "reconcile: a base-branch merge after implement_end_sha promotes no sibling" {
 	_seed_shared_file_failed_tasks
 	_record_implement_end
