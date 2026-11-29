@@ -946,6 +946,23 @@ _commit_in_docs_range() {
 	_expect_no_shared_task_promoted "docs_end_sha not an ancestor"
 }
 
+@test "_record_docs_sha: a second call on a later commit keeps the first SHA" {
+	# A resumed run re-runs the docs stage; the range must not move.
+	local first_sha
+	first_sha=$(git rev-parse HEAD)
+	_record_docs_sha docs_start_sha
+	_record_docs_sha docs_end_sha
+
+	git commit -q --allow-empty -m "later commit"
+	_record_docs_sha docs_start_sha
+	_record_docs_sha docs_end_sha
+
+	expect_glob "$(jq -r '.docs_start_sha' "$STATUS_FILE")" "$first_sha" \
+		"docs_start_sha keeps the first value"
+	expect_glob "$(jq -r '.docs_end_sha' "$STATUS_FILE")" "$first_sha" \
+		"docs_end_sha keeps the first value"
+}
+
 @test "reconcile: does not promote an evidenced task while the test suite is red this run" {
 	# Issue #620's proposed direction requires file evidence AND a green
 	# test suite before treating a failed task as satisfied.
