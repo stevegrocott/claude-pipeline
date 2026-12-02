@@ -4313,6 +4313,13 @@ run_stage() {
     _stage_out_tmp=$(mktemp 2>/dev/null) \
         || _stage_out_tmp="${TMPDIR:-/tmp}/stage-out-$$.tmp"
 
+    # Job control gives the stage subshell its own process group
+    # (pgid == pid) so the watchdog can signal the whole tree, including
+    # any child the stage backgrounded.  Restore the caller's monitor
+    # state right after spawning.
+    local _had_monitor=false
+    [[ $- == *m* ]] && _had_monitor=true
+    set -m
     (
         trap - TERM
         timeout "$stage_timeout" env -u CLAUDECODE "$CLAUDE_CLI" \
@@ -4327,6 +4334,7 @@ run_stage() {
             2>&1
     ) > "$_stage_out_tmp" 3>&- &
     local _stage_pid=$!
+    $_had_monitor || set +m
 
     # Parent-side watchdog: SIGTERM the stage subshell if it outlives
     # stage_timeout, even if the inner timeout(1) wrapper has already
@@ -4355,7 +4363,12 @@ run_stage() {
         # Leave a trace BEFORE signalling so a 143 can be attributed to
         # this watchdog rather than to an external SIGTERM (issue #1047).
         : > "$_stage_out_tmp.wd"
-        kill "$_stage_pid" 2>/dev/null
+        # Signal the whole process group (pgid == stage pid), then
+        # escalate to SIGKILL so a backgrounded child cannot survive.
+        kill -TERM -- "-$_stage_pid" 2>/dev/null \
+            || kill "$_stage_pid" 2>/dev/null
+        sleep 1
+        kill -KILL -- "-$_stage_pid" 2>/dev/null
     ) </dev/null >/dev/null 2>&1 3>&- &
     local _stage_watchdog_pid=$!
 
@@ -4371,6 +4384,10 @@ run_stage() {
     # sub-second sleep — never a multi-minute one.
     kill "$_stage_watchdog_pid" 2>/dev/null || true
     wait "$_stage_watchdog_pid" 2>/dev/null || true
+
+    # Reap any survivor of the stage's process group (a child the stage
+    # backgrounded) once the stage is over, so none outlives run_stage.
+    kill -KILL -- "-$_stage_pid" 2>/dev/null || true
 
     # The watchdog kills with SIGTERM (exit 143 = 128 + 15); map to
     # the standard timeout exit code (124) so the handling below
@@ -13780,7 +13797,9 @@ BASE URL: ${TEST_E2E_BASE_URL:-http://localhost:30004}
 SCREENSHOT DIRECTORY: test-results/
 
 INSTRUCTIONS:
-1. Run the E2E test suite using the command above
+1. Run the E2E test suite using the command above, in the \
+FOREGROUND - never background it (no trailing '&', nohup or setsid) and \
+never leave a server or runner process running when you finish
 2. If tests fail, report the failures with details about what \
 visual/behavioral issues were found
 3. Include screenshot paths from test-results/ in your report
