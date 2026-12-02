@@ -13657,6 +13657,7 @@ run_parallel_post_task_stages() {
 	# ------------------------------------------------------------------
 	local run_e2e=true run_acceptance=true
 	local e2e_resumed=false acceptance_resumed=false
+	local e2e_skip_reason=""
 
 	# Issue #872: does this branch change an E2E spec? Drives BOTH the skip
 	# decision below (a spec-only diff must still run the stage) and the
@@ -13676,22 +13677,18 @@ run_parallel_post_task_stages() {
 	elif [[ -z "${TEST_E2E_CMD:-}" ]]; then
 		log "Skipping e2e_verify stage (TEST_E2E_CMD not configured)"
 		run_e2e=false
-	elif [[ "$branch_scope" != "frontend" \
-		&& "$branch_scope" != "ts-frontend" ]] \
-		&& ! _diff_includes_frontend_paths "${BASE_BRANCH:-main}" \
-		&& ! $_e2e_spec_changed; then
-		# Name the paths that drove this classification so an unexpected
-		# skip (e.g. a renamed frontend file no longer matching
-		# FRONTEND_PATH_PATTERNS) can be diagnosed from the log alone.
+	elif ! $_e2e_spec_changed; then
+		# Issue #1331: e2e_verify runs only the specs the diff changes, so a
+		# diff that changes no E2E spec has nothing to run -- whatever its
+		# scope. Name the changed files so an unexpected skip can be
+		# diagnosed from the log alone.
 		local _e2e_skip_changed_files
 		_e2e_skip_changed_files=$(git diff "${BASE_BRANCH:-main}"...HEAD \
 			--name-only 2>/dev/null | tr '\n' ',' | sed 's/,$//')
-		log "Skipping e2e_verify stage" \
-			"(scope '$branch_scope' is not frontend, diff has" \
-			"no frontend paths, and no file matches" \
-			"TEST_E2E_PATH_PATTERNS" \
-			"'${TEST_E2E_PATH_PATTERNS:-<unset>}' -- changed files:" \
-			"${_e2e_skip_changed_files:-<none>})"
+		e2e_skip_reason="no E2E spec changed (scope '$branch_scope', \
+TEST_E2E_PATH_PATTERNS '${TEST_E2E_PATH_PATTERNS:-<unset>}'); changed \
+files: ${_e2e_skip_changed_files:-<none>}"
+		log "Skipping e2e_verify stage ($e2e_skip_reason)"
 		run_e2e=false
 	elif $_e2e_spec_changed; then
 		log "Running e2e_verify: the diff changes an E2E spec" \
@@ -13733,6 +13730,12 @@ run_parallel_post_task_stages() {
 		set_stage_started "e2e_verify"
 		set_stage_completed "e2e_verify"
 		$e2e_resumed || update_stage "e2e_verify" "skipped"
+		if [[ -n "$e2e_skip_reason" ]]; then
+			update_stage "e2e_verify" "skipped" \
+				"skip_reason" "$e2e_skip_reason"
+			comment_issue "E2E Verify: Skipped" \
+				"⏭️ Skipped: $e2e_skip_reason. No E2E command was run."
+		fi
 	fi
 	if ! $run_acceptance; then
 		set_stage_started "acceptance_test"
