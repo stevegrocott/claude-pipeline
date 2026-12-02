@@ -62,6 +62,16 @@ die() {
 
 # _infer_agent_from_path is provided by issue-body-lib.sh (sourced above).
 
+# Prints the E2E agent name when its definition exists, else nothing.
+_infer_e2e_agent() {
+	local agents_dir
+	agents_dir="$(_issue_body_agents_dir)"
+	if [[ -f "${agents_dir}/playwright-test-developer.md" ]]; then
+		_issue_body_agent_name \
+			"${agents_dir}/playwright-test-developer.md"
+	fi
+}
+
 # Appends the ## References block to the body being assembled.
 # Writes to stdout.
 _references_block() {
@@ -183,6 +193,14 @@ agent=$(_infer_agent_from_path "$file_path")
 # task_description falls back to title when not explicitly provided.
 task_desc="${task_description:-$title}"
 
+# Frontend follow-ups get a paired Playwright E2E task so UI changes are
+# verified in a browser. The task is omitted when the agent has no local
+# definition, so validation never sees an unknown agent.
+e2e_agent=""
+if [[ "$agent" == "react-frontend-developer" ]]; then
+	e2e_agent=$(_infer_e2e_agent)
+fi
+
 body=""
 
 if [[ "$type" == "vague" ]]; then
@@ -202,6 +220,11 @@ if [[ "$type" == "vague" ]]; then
 	body+=$'\n'
 	body+="- [ ] \`[${agent}]\` **(S)**"
 	body+=" Explore and implement: ${title} — \`${file_path}\`"$'\n'
+	if [[ -n "$e2e_agent" ]]; then
+		body+="- [ ] \`[${e2e_agent}]\` **(S)**"
+		body+=" Add a Playwright E2E test covering: ${title}"
+		body+=" — \`${file_path}\`"$'\n'
+	fi
 	body+=$'\n'
 	body+="## Acceptance Criteria"$'\n'
 	body+=$'\n'
@@ -221,6 +244,11 @@ else
 	body+=$'\n'
 	body+="- [ ] \`[${agent}]\` **(M)**"
 	body+=" ${task_desc} — \`${file_path}\`"$'\n'
+	if [[ -n "$e2e_agent" ]]; then
+		body+="- [ ] \`[${e2e_agent}]\` **(S)**"
+		body+=" Add a Playwright E2E test covering: ${task_desc}"
+		body+=" — \`${file_path}\`"$'\n'
+	fi
 	body+=$'\n'
 	body+="## Acceptance Criteria"$'\n'
 	body+=$'\n'
