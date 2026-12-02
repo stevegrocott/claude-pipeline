@@ -280,6 +280,10 @@ The `## Implementation Tasks` section must use this parseable convention (identi
 | `[cc-orchestration-writer]` | Claude Code orchestration scripts |
 | `[default]` | General tasks: config, unit tests, documentation, mixed |
 
+**Map agent by file path, not by guesswork.** Choose each task's agent from the path it touches: files under the frontend tree (e.g. `apps/frontend/`, or any entry in `FRONTEND_PATH_PATTERNS`) → `[react-frontend-developer]`; backend/API paths → `[fastify-backend-developer]`; `.sh`/`.bats` under `.claude/scripts/` → `[bash-script-craftsman]`; E2E spec paths → `[playwright-test-developer]`; anything else → `[default]`. Never assign `[default]` to a task whose path matches a specialist.
+
+**E2E task for UI changes.** When any task changes UI files (frontend paths above), also add a separate `[playwright-test-developer]` task that covers the changed user flow with a Playwright E2E spec — using `data-testid` selectors on real UI elements, not direct backend API calls. Skip only when `TEST_E2E_CMD` is not configured.
+
 **Parsing rule:** Regex `- \[[ x]\] \x60\[(.+?)\]\x60 (.+)` extracts agent and description. Task IDs assigned sequentially.
 
 ## Key Principles

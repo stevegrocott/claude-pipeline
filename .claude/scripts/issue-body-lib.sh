@@ -224,7 +224,12 @@ _infer_agent_from_path() {
 			#   Patterns unset              → ambiguous → default
 			if [[ -n "${FRONTEND_PATH_PATTERNS:-}" ]]; then
 				local pattern
+				local noglob_was_off=true
 				local IFS='|'
+				# Disable globbing so patterns like apps/frontend/*
+				# are not expanded against the cwd while splitting.
+				[[ $- == *f* ]] && noglob_was_off=false
+				set -f
 				for pattern in ${FRONTEND_PATH_PATTERNS}; do
 					# shellcheck disable=SC2254
 					case "$file_path" in
@@ -234,6 +239,7 @@ _infer_agent_from_path() {
 							;;
 					esac
 				done
+				"$noglob_was_off" && set +f
 				candidate="${candidate:-fastify-backend-developer}"
 			else
 				candidate="default"

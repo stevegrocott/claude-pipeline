@@ -897,6 +897,20 @@ bats .claude/scripts/implement-issue-test/test-issue-body.bats
 	[ "$output" = "bash-script-craftsman" ]
 }
 
+@test "_infer_agent_from_path: frontend glob pattern not expanded from a globbing cwd" {
+	: > "$ISSUE_BODY_AGENTS_DIR/react-frontend-developer.md"
+	: > "$ISSUE_BODY_AGENTS_DIR/fastify-backend-developer.md"
+	mkdir -p "$TEST_TMP/cwd/apps/frontend"
+	: > "$TEST_TMP/cwd/apps/frontend/existing.ts"
+	cd "$TEST_TMP/cwd" || return 1
+	export FRONTEND_PATH_PATTERNS='apps/frontend/*|web/*'
+	run _infer_agent_from_path "apps/frontend/src/page.tsx"
+	[ "$status" -eq 0 ]
+	[ "$output" = "react-frontend-developer" ]
+	run _infer_agent_from_path "apps/backend/src/api.ts"
+	[ "$output" = "fastify-backend-developer" ]
+}
+
 @test "_issue_body_extract_paths: backtick-only function name is not treated as path" {
 	# Backtick-quoted names like \`_infer_agent_from_path\` have no slash and
 	# no known extension — they must not be matched as file paths.
