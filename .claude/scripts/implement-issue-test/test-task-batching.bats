@@ -257,6 +257,34 @@ _restore_acceptance_env() {
 	[ "$b2" -eq 2 ]
 }
 
+@test "compute_task_batches: source file and its test file go in different batches" {
+	cd "$TEST_TMP/repo" || exit 1
+	local tasks result b1 b2
+	tasks='[
+		{"id":1,"description":"Update src/a/Nav.tsx","agent":"default"},
+		{"id":2,"description":"Cover src/a/__tests__/Nav.test.tsx","agent":"default"}
+	]'
+	result=$(compute_task_batches "$tasks" main)
+	b1=$(printf '%s' "$result" | jq '.[0].batch')
+	b2=$(printf '%s' "$result" | jq '.[1].batch')
+	[ "$b1" -eq 1 ]
+	[ "$b2" -eq 2 ]
+}
+
+@test "compute_task_batches: unrelated source and test files still share batch 1" {
+	cd "$TEST_TMP/repo" || exit 1
+	local tasks result b1 b2
+	tasks='[
+		{"id":1,"description":"Update src/a/Nav.tsx","agent":"default"},
+		{"id":2,"description":"Cover src/b/__tests__/Menu.test.tsx","agent":"default"}
+	]'
+	result=$(compute_task_batches "$tasks" main)
+	b1=$(printf '%s' "$result" | jq '.[0].batch')
+	b2=$(printf '%s' "$result" | jq '.[1].batch')
+	[ "$b1" -eq 1 ]
+	[ "$b2" -eq 1 ]
+}
+
 @test "compute_task_batches: conflict grep handles leading-hyphen filename" {
 	cd "$TEST_TMP/repo" || exit 1
 	# A backtick-quoted name ending in a known extension and starting with '-'

@@ -8887,11 +8887,40 @@ all_tasks_are_verified_noncommit() {
 	((nc_declared == nc_total && nc_verified == nc_total))
 }
 
+# Maps a path to a key shared by a source file and its test file (issue #1335).
+#
+# Strips a `__tests__/` directory component and a `.test`/`.spec` infix, so
+# src/a/Nav.tsx and src/a/__tests__/Nav.test.tsx both yield src/a/Nav.tsx.
+# Any other path is returned unchanged.
+#
+# Arguments:
+#   $1 - file path
+# Outputs:
+#   The normalised key on stdout
+#
+_test_pair_key() {
+	local path="$1"
+	local dir=""
+	local base="$path"
+	if [[ "$path" == */* ]]; then
+		dir="${path%/*}/"
+		base="${path##*/}"
+	fi
+	dir="${dir//__tests__\//}"
+	if [[ "$base" =~ ^(.+)\.(test|spec)(\.[^.]+)$ ]]; then
+		base="${BASH_REMATCH[1]}${BASH_REMATCH[3]}"
+	fi
+	printf '%s%s\n' "$dir" "$base"
+}
+
 # Groups tasks into parallelizable batches by detecting file-level conflicts.
 #
 # Tasks whose file sets do not overlap are placed in the same batch and can
 # run concurrently.  Tasks that share one or more files are placed in
 # sequential batches.
+#
+# A source file and its test file (foo.ts / __tests__/foo.test.ts) are treated
+# as the same file for conflict purposes (issue #1335).
 #
 # Algorithm: greedy earliest-batch assignment (tasks processed in issue order).
 # Each task is tested against existing batches from batch 1 upward and placed
@@ -9065,11 +9094,14 @@ compute_task_batches() {
 			# Only check overlap when both this task and the batch have
 			# non-empty file sets; unknown sets never trigger a conflict
 			if [[ -n "$my_files" && -n "${batch_used_files[$b]:-}" ]]; then
-				local f
+				local f fkey
 				while IFS= read -r f; do
 					[[ -z "$f" ]] && continue
+					# Compare by test-pair key so a source file and its
+					# test file (issue #1335) count as the same file.
+					fkey=$(_test_pair_key "$f")
 					if printf '%s\n' "${batch_used_files[$b]}" \
-						| grep -qxF -- "$f"; then
+						| grep -qxF -- "$fkey"; then
 						conflict=1
 						break
 					fi
@@ -9079,7 +9111,11 @@ compute_task_batches() {
 			if [[ $conflict -eq 0 ]]; then
 				task_batch_idx[$i]=$b
 				if [[ -n "$my_files" ]]; then
-					batch_used_files[$b]+=$'\n'"$my_files"
+					local uf
+					while IFS= read -r uf; do
+						[[ -z "$uf" ]] && continue
+						batch_used_files[$b]+=$'\n'"$(_test_pair_key "$uf")"
+					done <<< "$my_files"
 				fi
 				placed=1
 			else
