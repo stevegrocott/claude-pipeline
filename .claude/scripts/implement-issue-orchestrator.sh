@@ -523,9 +523,9 @@ _timeout_perl_fallback() {
         my %mult = (s => 1, m => 60, h => 3600, d => 86400);
         $d = $1 * $mult{$2} if $d =~ /^([0-9.]+)([smhd])$/;
         alarm $d;
-        $SIG{ALRM} = sub { kill 15, $pid; waitpid($pid, 0); exit 124 };
+        $SIG{ALRM} = sub { kill -15, $pid; kill 15, $pid; select(undef, undef, undef, 0.2); kill -9, $pid; waitpid($pid, 0); exit 124 };
         $pid = fork // die "fork: $!";
-        if ($pid == 0) { exec @ARGV; die "exec: $!" }
+        if ($pid == 0) { setpgrp(0, 0); exec @ARGV; die "exec: $!" }
         waitpid($pid, 0);
         exit ($? >> 8);
     ' "$duration" "$@"
