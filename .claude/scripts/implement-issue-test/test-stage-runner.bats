@@ -92,6 +92,39 @@ teardown() {
     [ "$status" -eq 42 ]
 }
 
+@test "run_stage kills a backgrounded grandchild when the stage times out (#1332)" {
+    local pid_file="$TEST_TMP/grandchild.pid"
+    mkdir -p "$TEST_TMP/hangbin"
+    cat > "$TEST_TMP/hangbin/claude" <<EOS
+#!/usr/bin/env bash
+sleep 60 &
+echo \$! > "$pid_file"
+wait
+EOS
+    chmod +x "$TEST_TMP/hangbin/claude"
+    export PATH="$TEST_TMP/hangbin:$PATH"
+    CLAUDE_CLI="$TEST_TMP/hangbin/claude"
+
+    # A timeout wrapper that enforces nothing (models the wrapper dying):
+    # only run_stage's own watchdog and final reap can now kill the tree.
+    timeout() { shift; "$@"; }
+
+    # Not under `run`: its capture pipe would mask a surviving orphan.
+    run_stage "test" "prompt" "test-schema.json" "" "" 2 >/dev/null 2>&1 </dev/null || true
+    [ -s "$pid_file" ] || fail "mock claude never started its grandchild"
+
+    local bg_pid i
+    bg_pid=$(< "$pid_file")
+    for i in {1..30}; do
+        kill -0 "$bg_pid" 2>/dev/null || break
+        sleep 0.1
+    done
+    if kill -0 "$bg_pid" 2>/dev/null; then
+        kill -KILL "$bg_pid" 2>/dev/null
+        fail "backgrounded grandchild $bg_pid survived stage timeout"
+    fi
+}
+
 # =============================================================================
 # SCHEMA VALIDATION
 # =============================================================================
