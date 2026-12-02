@@ -1209,7 +1209,19 @@ _install_e2e_stage_spies() {
     rebuild_and_health_check() {
         printf '{"rebuild":"skipped","health":"skipped","elapsed_secs":0}'
     }
-    _build_targeted_e2e_cmd()  { printf '%s' "$TEST_E2E_CMD"; }
+    # A diff that changed a spec yields the targeted command, never the
+    # bare full TEST_E2E_CMD (a bare command now means "no spec changed",
+    # which skips the stage).
+    # Opt-in (E2E_SPY_SPEC_CHANGED=1): the diff changes an E2E spec, so
+    # e2e_verify has something to run (#1331 skips it otherwise).
+    if [[ "${E2E_SPY_SPEC_CHANGED:-}" == 1 ]]; then
+        _diff_includes_e2e_spec_paths() { return 0; }
+    fi
+    if [[ "${E2E_SPY_REAL_TARGETING:-}" != 1 ]]; then
+        _build_targeted_e2e_cmd()  {
+            printf '%s -- tests/e2e/changed.spec.ts' "$TEST_E2E_CMD"
+        }
+    fi
 
     # Shape must match what the orchestrator parses (.output.result /
     # .output.summary); a flat object would read back as null and mask a
@@ -1271,7 +1283,7 @@ _assert_e2e_verify_runs_for_scope() {
     export BASE_BRANCH=main
     unset RESUME_MODE
 
-    _install_e2e_stage_spies "$calls_file"
+    E2E_SPY_SPEC_CHANGED=1 _install_e2e_stage_spies "$calls_file"
 
     local exit_code=0
     run_parallel_post_task_stages \
@@ -1382,8 +1394,9 @@ _assert_e2e_verify_runs_for_scope() {
 
     [[ "$captured_prompt" == *"issue #$ISSUE_NUMBER"* ]] || fail \
         "expected prompt to reference issue #$ISSUE_NUMBER: $captured_prompt"
-    [[ "$captured_prompt" == *"$TEST_E2E_CMD"* ]] || fail \
-        "expected prompt to include the targeted E2E command '$TEST_E2E_CMD': $captured_prompt"
+    [[ "$captured_prompt" == *"$TEST_E2E_CMD -- tests/e2e/changed.spec.ts"* ]] \
+        || fail \
+        "expected prompt to include the targeted E2E command '$TEST_E2E_CMD -- tests/e2e/changed.spec.ts': $captured_prompt"
 }
 
 # Negative control for the test above. Without this, an e2e_verify stage
@@ -1501,6 +1514,67 @@ _assert_e2e_verify_runs_for_scope() {
         "expected acceptance_test status 'skipped' (minimal profile)," \
         "got '$acceptance_status' -- a skipped stage must not read as a" \
         "false green 'completed'"
+}
+
+# Issue #1331: a ts-frontend diff that changes no Playwright spec must record
+# e2e_verify as "skipped" with a reason, run no E2E command, and post that
+# reason on the issue. The real _build_targeted_e2e_cmd runs against a real
+# git diff (no spec changed), so the skip decision is not hand-fed.
+@test "e2e_verify is skipped with a reason and a comment when a ts-frontend diff changes no spec" {
+    export TEST_E2E_CMD="npx playwright test"
+    export BASE_BRANCH=main
+    unset RESUME_MODE
+
+    cd "$TEST_TMP/repo"
+    git checkout -q -b feature-issue-1331-nospec
+    mkdir -p src
+    printf 'export const a = 1;\n' > src/widget.tsx
+    git add src/widget.tsx
+    git commit -q -m "change a component, no spec"
+
+    local calls_file="$TEST_TMP/e2e-nospec-calls.txt"
+    E2E_SPY_REAL_TARGETING=1 _install_e2e_stage_spies "$calls_file"
+    comment_issue() { printf 'comment:%s|%s\n' "$1" "$2" >> "$E2E_SPY_CALLS"; }
+    update_stage() { :; }
+
+    run_parallel_post_task_stages \
+        "feature-issue-1331-nospec" "ts-frontend" "minimal" "S"
+
+    local sequence
+    sequence=$(tr '\n' ' ' < "$calls_file")
+    [[ "$sequence" != *'run_stage:e2e-verify'* ]] || fail \
+        "E2E ran although no spec changed: $sequence"
+    [[ "$sequence" == *'comment:'*[Ss]kipped*'spec'* ]] || fail \
+        "expected a skip comment naming the missing spec change: $sequence"
+}
+
+# Issue #1331 AC2: a diff that changes a spec still runs e2e_verify against
+# only that spec (real helper, real git diff).
+@test "e2e_verify still runs only the changed spec for a ts-frontend diff" {
+    export TEST_E2E_CMD="npx playwright test"
+    export BASE_BRANCH=main
+    unset RESUME_MODE
+
+    cd "$TEST_TMP/repo"
+    git checkout -q -b feature-issue-1331-spec
+    mkdir -p tests/e2e
+    printf 'test("x", () => {});\n' > tests/e2e/changed.spec.ts
+    git add tests/e2e/changed.spec.ts
+    git commit -q -m "change a spec"
+
+    local calls_file="$TEST_TMP/e2e-spec-calls.txt"
+    E2E_SPY_REAL_TARGETING=1 _install_e2e_stage_spies "$calls_file"
+
+    run_parallel_post_task_stages \
+        "feature-issue-1331-spec" "ts-frontend" "minimal" "S"
+
+    local sequence prompt
+    sequence=$(tr '\n' ' ' < "$calls_file")
+    [[ "$sequence" == *'run_stage:e2e-verify'* ]] || fail \
+        "E2E did not run for a changed spec: $sequence"
+    prompt=$(_read_e2e_sidecar "$calls_file" prompt) || return 1
+    [[ "$prompt" == *"npx playwright test -- tests/e2e/changed.spec.ts"* ]] \
+        || fail "expected only the changed spec in the command: $prompt"
 }
 
 # Resume exception: when RESUME_MODE finds the stage already marked
@@ -1690,7 +1764,7 @@ _assert_e2e_verify_runs_for_scope() {
     unset RESUME_MODE
 
     local calls_file="$TEST_TMP/e2e-unmeasured-calls.txt"
-    _install_e2e_stage_spies "$calls_file"
+    E2E_SPY_SPEC_CHANGED=1 _install_e2e_stage_spies "$calls_file"
 
     # Replay the issue-5536 payload verbatim: result "failed" but
     # tests_run/tests_passed/tests_failed are all 0 -- an unfinished run,
@@ -1750,7 +1824,7 @@ _assert_e2e_verify_runs_for_scope() {
     unset RESUME_MODE
 
     local calls_file="$TEST_TMP/e2e-measured-fail-calls.txt"
-    _install_e2e_stage_spies "$calls_file"
+    E2E_SPY_SPEC_CHANGED=1 _install_e2e_stage_spies "$calls_file"
 
     run_stage() {
         printf 'run_stage:%s\n' "$1" >> "$E2E_SPY_CALLS"
@@ -1804,7 +1878,7 @@ _assert_e2e_verify_runs_for_scope() {
     unset RESUME_MODE
 
     local calls_file="$TEST_TMP/e2e-skipped-specs-calls.txt"
-    _install_e2e_stage_spies "$calls_file"
+    E2E_SPY_SPEC_CHANGED=1 _install_e2e_stage_spies "$calls_file"
 
     # Replay the issue-5531 payload verbatim: result "passed" but only
     # 6 of the 12 targeted specs ran (tests_passed + tests_failed = 6 <
@@ -1869,7 +1943,7 @@ _assert_e2e_verify_runs_for_scope() {
     unset RESUME_MODE
 
     local calls_file="$TEST_TMP/e2e-no-specs-calls.txt"
-    _install_e2e_stage_spies "$calls_file"
+    E2E_SPY_SPEC_CHANGED=1 _install_e2e_stage_spies "$calls_file"
 
     run_stage() {
         printf 'run_stage:%s\n' "$1" >> "$E2E_SPY_CALLS"
@@ -1937,7 +2011,7 @@ _assert_e2e_verify_runs_for_scope() {
     unset RESUME_MODE
 
     local calls_file="$TEST_TMP/e2e-unmeasured-rerun-calls.txt"
-    _install_e2e_stage_spies "$calls_file"
+    E2E_SPY_SPEC_CHANGED=1 _install_e2e_stage_spies "$calls_file"
 
     local comments_file="$TEST_TMP/e2e-unmeasured-rerun-comments.txt"
     : > "$comments_file"
@@ -2094,6 +2168,7 @@ _assert_e2e_verify_runs_for_scope() {
     rebuild_and_health_check() {
         printf '{"rebuild":"skipped","health":"skipped","elapsed_secs":0}'
     }
+    _diff_includes_e2e_spec_paths() { return 0; }
     _build_targeted_e2e_cmd()  { printf '%s' "$TEST_E2E_CMD"; }
 
     # Replay the issue-5536 zero-count payload verbatim: an unfinished
@@ -2161,7 +2236,7 @@ _assert_e2e_verify_runs_for_scope() {
     unset RESUME_MODE
 
     local calls_file="$TEST_TMP/e2e-passed-with-failures-calls.txt"
-    _install_e2e_stage_spies "$calls_file"
+    E2E_SPY_SPEC_CHANGED=1 _install_e2e_stage_spies "$calls_file"
 
     # Same counts as the measured-failure negative control above (12 run,
     # 9 passed, 3 failed) -- but self-reported as "passed" instead of
@@ -2234,7 +2309,7 @@ _assert_e2e_verify_runs_for_scope() {
     unset RESUME_MODE
 
     local calls_file="$TEST_TMP/e2e-empty-summary-calls.txt"
-    _install_e2e_stage_spies "$calls_file"
+    E2E_SPY_SPEC_CHANGED=1 _install_e2e_stage_spies "$calls_file"
 
     # Same zero-count "unfinished run" shape as the very first #745 test
     # above, but with an empty ".output.summary" instead of a
@@ -2285,7 +2360,7 @@ _assert_e2e_verify_runs_for_scope() {
     unset RESUME_MODE
 
     local calls_file="$TEST_TMP/e2e-nonint-count-calls.txt"
-    _install_e2e_stage_spies "$calls_file"
+    E2E_SPY_SPEC_CHANGED=1 _install_e2e_stage_spies "$calls_file"
 
     # tests_run is a string instead of a number -- a malformed agent
     # payload, not a legitimate zero-spec run. passed (0) + failed (0)
@@ -3780,8 +3855,10 @@ _write_e2e_stub() {
 
     local stage_status
     stage_status=$(jq -r '.stages.e2e_verify.status' "$STATUS_FILE")
-    expect_glob "$stage_status" "completed" \
-        "the #763 zero-spec exemption must survive for a non-spec diff"
+    # #1331: a diff that changes no spec has nothing to run, so the stage
+    # is skipped rather than completing with zero tests.
+    expect_glob "$stage_status" "skipped" \
+        "a non-spec diff skips e2e_verify (#1331)"
     expect_glob "${DEGRADED_STAGES[*]+"${DEGRADED_STAGES[*]}"}" "" \
         "no blocking marker for a branch that changes no spec"
 }

@@ -929,6 +929,8 @@ WRAPPER
     comment_issue() { true; }
     verify_on_feature_branch() { return 0; }
     _build_targeted_e2e_cmd() { printf '%s' "${TEST_E2E_CMD:-true}"; }
+    # The diff changes an E2E spec (#1331 skips e2e_verify otherwise).
+    _diff_includes_e2e_spec_paths() { return 0; }
 
     export TEST_E2E_CMD="echo run-e2e"
     export RESUME_MODE=""
@@ -972,6 +974,8 @@ WRAPPER
     comment_issue() { true; }
     verify_on_feature_branch() { return 0; }
     _build_targeted_e2e_cmd() { printf '%s' "${TEST_E2E_CMD:-true}"; }
+    # The diff changes an E2E spec (#1331 skips e2e_verify otherwise).
+    _diff_includes_e2e_spec_paths() { return 0; }
 
     export TEST_E2E_CMD="echo run-e2e"
     export RESUME_MODE=""
@@ -1015,6 +1019,8 @@ WRAPPER
     log_warn()  { true; }
     verify_on_feature_branch() { return 0; }
     _build_targeted_e2e_cmd() { printf '%s' "${TEST_E2E_CMD:-true}"; }
+    # The diff changes an E2E spec (#1331 skips e2e_verify otherwise).
+    _diff_includes_e2e_spec_paths() { return 0; }
 
     export TEST_E2E_CMD="echo run-e2e"
     export RESUME_MODE=""
