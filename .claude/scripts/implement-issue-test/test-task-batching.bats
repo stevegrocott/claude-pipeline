@@ -1594,6 +1594,10 @@ _setup_parallel_stage_mocks() {
 		printf '{"rebuild":"skipped","health":"skipped","elapsed_secs":0}'
 	}
 	_build_targeted_e2e_cmd() { printf '%s' "${TEST_E2E_CMD:-true}"; }
+	# These tests cover the parallel launch of e2e-verify and acceptance-test,
+	# not the #1331 rule that skips e2e-verify when no spec changed — so report
+	# a changed spec and let e2e-verify run.
+	_diff_includes_e2e_spec_paths() { return 0; }
 
 	export TEST_E2E_CMD="echo run-e2e"
 	export RESUME_MODE=""
@@ -3087,6 +3091,7 @@ _run_acceptance_for_route_file() {
 		printf '{"rebuild":"skipped","health":"skipped","elapsed_secs":0}'
 	}
 	_build_targeted_e2e_cmd() { printf '%s' "${TEST_E2E_CMD:-true}"; }
+	_diff_includes_e2e_spec_paths() { return 0; }  # parallel-launch test, not the #1331 spec rule
 
 	export -f is_stage_completed set_stage_started set_stage_completed
 	export -f comment_issue run_stage log log_warn rebuild_and_health_check
@@ -3201,6 +3206,7 @@ _run_acceptance_for_route_file() {
 		printf '{"rebuild":"skipped","health":"skipped","elapsed_secs":0}'
 	}
 	_build_targeted_e2e_cmd() { printf '%s' "${TEST_E2E_CMD:-true}"; }
+	_diff_includes_e2e_spec_paths() { return 0; }  # parallel-launch test, not the #1331 spec rule
 
 	export -f is_stage_completed set_stage_started set_stage_completed
 	export -f comment_issue run_stage log log_warn rebuild_and_health_check
@@ -3300,6 +3306,7 @@ _run_acceptance_for_route_file() {
 	export PLATFORM_DIR="$stub_bin"
 
 	export TEST_E2E_CMD="true"
+	_diff_includes_e2e_spec_paths() { return 0; }  # parallel-launch test, not the #1331 spec rule
 	export BASE_BRANCH=main
 	unset RESUME_MODE
 
