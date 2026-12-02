@@ -765,7 +765,8 @@ WRAPPER
     cd "$TEST_TMP/repo"
     git checkout -q -b feature-801-site1-default
     echo "export const Widget = () => null;" > widget.tsx
-    git add widget.tsx
+    mkdir -p e2e && echo "// spec" > e2e/widget.spec.ts
+    git add widget.tsx e2e/widget.spec.ts
     git commit -q -m "add frontend widget"
 
     export TEST_E2E_CMD="echo run-e2e"
@@ -811,7 +812,8 @@ WRAPPER
     cd "$TEST_TMP/repo"
     git checkout -q -b feature-801-site1-gated-off
     echo "export const Widget = () => null;" > widget.tsx
-    git add widget.tsx
+    mkdir -p e2e && echo "// spec" > e2e/widget.spec.ts
+    git add widget.tsx e2e/widget.spec.ts
     git commit -q -m "add frontend widget"
 
     export TEST_E2E_CMD="echo run-e2e"
