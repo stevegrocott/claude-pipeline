@@ -59,6 +59,7 @@ Review a pull request diff against the issue requirements. Produce a verdict (ap
 | Goal achievement | Compare diff changes against issue acceptance criteria |
 | Completeness | Are all implementation tasks from the issue addressed in the diff? |
 | Scope creep | Are there changes unrelated to the issue? Flag as major if they introduce risk |
+| Unrequested UI | Does the diff add a user-visible element (button, link, banner, field, menu item, label) the issue did not ask for? This is a **major** issue → `changes_requested`. Example: a fix for a failing E2E spec adds a "Reset" button so the spec can click it — remove the button and adjust the spec instead |
 | Missing files | Does the issue mention files that don't appear in the diff? |
 
 ## Multi-PR Issues
@@ -107,7 +108,7 @@ Apply only the items relevant to the technology in the diff. Skip items that don
 
 | Severity | When to use | Examples |
 |---|---|---|
-| **major** | Blocks merge — functional bug, security issue, missing feature, scope creep introducing risk | Missing auth check, SQL injection, feature not implemented, unrelated code changes |
+| **major** | Blocks merge — functional bug, security issue, missing feature, scope creep introducing risk | Missing auth check, SQL injection, feature not implemented, unrelated code changes, unrequested user-visible element (e.g. a new button added only to make a test pass) |
 | **minor** | Improve but don't block — style, naming, minor inefficiency | Could use const instead of let, missing JSDoc, verbose code |
 
 **Only `major` issues should trigger `changes_requested`.** If all issues are minor, approve with notes.

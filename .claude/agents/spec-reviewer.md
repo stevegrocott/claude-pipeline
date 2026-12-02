@@ -87,6 +87,7 @@ List any changes that don't trace back to the issue or plan:
 - File changes unrelated to the goal
 - New features not in requirements
 - Refactoring beyond what was needed
+- Unrequested user-visible elements (button, link, banner, form field, menu item, label) the issue did not ask for. Example: a fix for a failing E2E spec adds a new "Reset" button for the spec to click. This is CHANGES_REQUESTED: remove the element and adjust the spec instead.
 
 ## Output Format
 
@@ -145,6 +146,7 @@ List any changes that don't trace back to the issue or plan:
 ### REQUEST CHANGES when:
 - Acceptance criteria are not met
 - Significant scope creep exists (unrelated features/changes)
+- Any unrequested user-visible element was added (e.g. a new button added only so a test can pass)
 - Changes don't actually solve the stated problem
 
 ### Edge Cases
