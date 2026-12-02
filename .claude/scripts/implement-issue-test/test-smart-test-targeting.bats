@@ -1209,7 +1209,14 @@ _install_e2e_stage_spies() {
     rebuild_and_health_check() {
         printf '{"rebuild":"skipped","health":"skipped","elapsed_secs":0}'
     }
-    _build_targeted_e2e_cmd()  { printf '%s' "$TEST_E2E_CMD"; }
+    # A diff that changed a spec yields the targeted command, never the
+    # bare full TEST_E2E_CMD (a bare command now means "no spec changed",
+    # which skips the stage).
+    if [[ "${E2E_SPY_REAL_TARGETING:-}" != 1 ]]; then
+        _build_targeted_e2e_cmd()  {
+            printf '%s -- tests/e2e/changed.spec.ts' "$TEST_E2E_CMD"
+        }
+    fi
 
     # Shape must match what the orchestrator parses (.output.result /
     # .output.summary); a flat object would read back as null and mask a
@@ -1382,8 +1389,9 @@ _assert_e2e_verify_runs_for_scope() {
 
     [[ "$captured_prompt" == *"issue #$ISSUE_NUMBER"* ]] || fail \
         "expected prompt to reference issue #$ISSUE_NUMBER: $captured_prompt"
-    [[ "$captured_prompt" == *"$TEST_E2E_CMD"* ]] || fail \
-        "expected prompt to include the targeted E2E command '$TEST_E2E_CMD': $captured_prompt"
+    [[ "$captured_prompt" == *"$TEST_E2E_CMD -- tests/e2e/changed.spec.ts"* ]] \
+        || fail \
+        "expected prompt to include the targeted E2E command '$TEST_E2E_CMD -- tests/e2e/changed.spec.ts': $captured_prompt"
 }
 
 # Negative control for the test above. Without this, an e2e_verify stage
@@ -1501,6 +1509,67 @@ _assert_e2e_verify_runs_for_scope() {
         "expected acceptance_test status 'skipped' (minimal profile)," \
         "got '$acceptance_status' -- a skipped stage must not read as a" \
         "false green 'completed'"
+}
+
+# Issue #1331: a ts-frontend diff that changes no Playwright spec must record
+# e2e_verify as "skipped" with a reason, run no E2E command, and post that
+# reason on the issue. The real _build_targeted_e2e_cmd runs against a real
+# git diff (no spec changed), so the skip decision is not hand-fed.
+@test "e2e_verify is skipped with a reason and a comment when a ts-frontend diff changes no spec" {
+    export TEST_E2E_CMD="npx playwright test"
+    export BASE_BRANCH=main
+    unset RESUME_MODE
+
+    cd "$TEST_TMP/repo"
+    git checkout -q -b feature-issue-1331-nospec
+    mkdir -p src
+    printf 'export const a = 1;\n' > src/widget.tsx
+    git add src/widget.tsx
+    git commit -q -m "change a component, no spec"
+
+    local calls_file="$TEST_TMP/e2e-nospec-calls.txt"
+    E2E_SPY_REAL_TARGETING=1 _install_e2e_stage_spies "$calls_file"
+    comment_issue() { printf 'comment:%s|%s\n' "$1" "$2" >> "$E2E_SPY_CALLS"; }
+    update_stage() { :; }
+
+    run_parallel_post_task_stages \
+        "feature-issue-1331-nospec" "ts-frontend" "minimal" "S"
+
+    local sequence
+    sequence=$(tr '\n' ' ' < "$calls_file")
+    [[ "$sequence" != *'run_stage:e2e-verify'* ]] || fail \
+        "E2E ran although no spec changed: $sequence"
+    [[ "$sequence" == *'comment:'*[Ss]kipped*'spec'* ]] || fail \
+        "expected a skip comment naming the missing spec change: $sequence"
+}
+
+# Issue #1331 AC2: a diff that changes a spec still runs e2e_verify against
+# only that spec (real helper, real git diff).
+@test "e2e_verify still runs only the changed spec for a ts-frontend diff" {
+    export TEST_E2E_CMD="npx playwright test"
+    export BASE_BRANCH=main
+    unset RESUME_MODE
+
+    cd "$TEST_TMP/repo"
+    git checkout -q -b feature-issue-1331-spec
+    mkdir -p tests/e2e
+    printf 'test("x", () => {});\n' > tests/e2e/changed.spec.ts
+    git add tests/e2e/changed.spec.ts
+    git commit -q -m "change a spec"
+
+    local calls_file="$TEST_TMP/e2e-spec-calls.txt"
+    E2E_SPY_REAL_TARGETING=1 _install_e2e_stage_spies "$calls_file"
+
+    run_parallel_post_task_stages \
+        "feature-issue-1331-spec" "ts-frontend" "minimal" "S"
+
+    local sequence prompt
+    sequence=$(tr '\n' ' ' < "$calls_file")
+    [[ "$sequence" == *'run_stage:e2e-verify'* ]] || fail \
+        "E2E did not run for a changed spec: $sequence"
+    prompt=$(_read_e2e_sidecar "$calls_file" prompt) || return 1
+    [[ "$prompt" == *"npx playwright test -- tests/e2e/changed.spec.ts"* ]] \
+        || fail "expected only the changed spec in the command: $prompt"
 }
 
 # Resume exception: when RESUME_MODE finds the stage already marked
