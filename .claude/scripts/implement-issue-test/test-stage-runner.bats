@@ -56,6 +56,32 @@ teardown() {
     [ "$status" -eq 124 ]
 }
 
+@test "perl fallback leaves no surviving backgrounded child after timing out" {
+    local pid_file="$TEST_TMP/bg.pid"
+    # Not under `run`: its output capture masks a surviving orphan, which
+    # made this assertion pass against the unfixed implementation.
+    local rc=0
+    _timeout_perl_fallback 1 bash -c \
+        'sleep 30 & echo $! > "$1"; wait' _ "$pid_file" \
+        >/dev/null 2>&1 </dev/null || rc=$?
+    [ "$rc" -eq 124 ]
+    [ -s "$pid_file" ]
+
+    local bg_pid
+    bg_pid=$(< "$pid_file")
+    # Allow the signal a moment to land before asserting the child is gone.
+    local i
+    for i in {1..20}; do
+        kill -0 "$bg_pid" 2>/dev/null || break
+        sleep 0.1
+    done
+    if kill -0 "$bg_pid" 2>/dev/null; then
+        kill "$bg_pid" 2>/dev/null
+        echo "backgrounded child $bg_pid survived the timeout" >&2
+        return 1
+    fi
+}
+
 @test "perl fallback exits 0 when command completes within timeout" {
     run _timeout_perl_fallback 5 true
     [ "$status" -eq 0 ]
@@ -64,6 +90,39 @@ teardown() {
 @test "perl fallback passes through non-zero exit code on success" {
     run _timeout_perl_fallback 5 bash -c "exit 42"
     [ "$status" -eq 42 ]
+}
+
+@test "run_stage kills a backgrounded grandchild when the stage times out (#1332)" {
+    local pid_file="$TEST_TMP/grandchild.pid"
+    mkdir -p "$TEST_TMP/hangbin"
+    cat > "$TEST_TMP/hangbin/claude" <<EOS
+#!/usr/bin/env bash
+sleep 60 &
+echo \$! > "$pid_file"
+wait
+EOS
+    chmod +x "$TEST_TMP/hangbin/claude"
+    export PATH="$TEST_TMP/hangbin:$PATH"
+    CLAUDE_CLI="$TEST_TMP/hangbin/claude"
+
+    # A timeout wrapper that enforces nothing (models the wrapper dying):
+    # only run_stage's own watchdog and final reap can now kill the tree.
+    timeout() { shift; "$@"; }
+
+    # Not under `run`: its capture pipe would mask a surviving orphan.
+    run_stage "test" "prompt" "test-schema.json" "" "" 2 >/dev/null 2>&1 </dev/null || true
+    [ -s "$pid_file" ] || fail "mock claude never started its grandchild"
+
+    local bg_pid i
+    bg_pid=$(< "$pid_file")
+    for i in {1..30}; do
+        kill -0 "$bg_pid" 2>/dev/null || break
+        sleep 0.1
+    done
+    if kill -0 "$bg_pid" 2>/dev/null; then
+        kill -KILL "$bg_pid" 2>/dev/null
+        fail "backgrounded grandchild $bg_pid survived stage timeout"
+    fi
 }
 
 # =============================================================================

@@ -506,6 +506,10 @@ readonly ISSUE_TASKS_HEADING_ERE='^##+[[:space:]]+implementation tasks'
 # disabled is worse than a timeout loudly refused.
 
 _timeout_perl_fallback() {
+    # GNU timeout's --foreground: stay in the caller's process group (so a
+    # group signal from the caller reaches the command's whole tree).
+    local _fg=0
+    if [[ "${1:-}" == "--foreground" ]]; then _fg=1; shift; fi
     local duration="$1"; shift
     # Accept GNU timeout's DURATION grammar: a number with an optional
     # fraction and an optional s/m/h/d suffix. Anything else — empty
@@ -519,16 +523,17 @@ _timeout_perl_fallback() {
     fi
     perl -e '
         use POSIX ":sys_wait_h";
+        my $fg = shift @ARGV;
         my $d = shift @ARGV;
         my %mult = (s => 1, m => 60, h => 3600, d => 86400);
         $d = $1 * $mult{$2} if $d =~ /^([0-9.]+)([smhd])$/;
         alarm $d;
-        $SIG{ALRM} = sub { kill 15, $pid; waitpid($pid, 0); exit 124 };
+        $SIG{ALRM} = sub { kill -15, $pid; kill 15, $pid; select(undef, undef, undef, 0.2); kill -9, $pid; waitpid($pid, 0); exit 124 };
         $pid = fork // die "fork: $!";
-        if ($pid == 0) { exec @ARGV; die "exec: $!" }
+        if ($pid == 0) { setpgrp(0, 0) unless $fg; exec @ARGV; die "exec: $!" }
         waitpid($pid, 0);
         exit ($? >> 8);
-    ' "$duration" "$@"
+    ' "$_fg" "$duration" "$@"
 }
 
 if command -v timeout &>/dev/null; then
@@ -4101,6 +4106,20 @@ _task_desc_prose_len() {
 # STAGE RUNNERS
 # =============================================================================
 
+# _signal_stage_tree PID SIGNAL
+#
+# Signal a stage's whole tree: its process group (the subshell is a group
+# leader via set -m) AND the groups of its direct children.  GNU timeout moves
+# itself into a fresh process group, so the stage group alone would miss the
+# CLI tree under it.  Silent when nothing is left to signal.
+_signal_stage_tree() {
+    local pid="$1" sig="$2" child
+    for child in $(pgrep -P "$pid" 2>/dev/null); do
+        kill "-$sig" -- "-$child" 2>/dev/null || true
+    done
+    kill "-$sig" -- "-$pid" 2>/dev/null || kill "-$sig" "$pid" 2>/dev/null || true
+}
+
 run_stage() {
     local stage_name="$1"
     local prompt="$2"
@@ -4313,6 +4332,13 @@ run_stage() {
     _stage_out_tmp=$(mktemp 2>/dev/null) \
         || _stage_out_tmp="${TMPDIR:-/tmp}/stage-out-$$.tmp"
 
+    # Job control gives the stage subshell its own process group
+    # (pgid == pid) so the watchdog can signal the whole tree, including
+    # any child the stage backgrounded.  Restore the caller's monitor
+    # state right after spawning.
+    local _had_monitor=false
+    [[ $- == *m* ]] && _had_monitor=true
+    set -m
     (
         trap - TERM
         timeout "$stage_timeout" env -u CLAUDECODE "$CLAUDE_CLI" \
@@ -4327,6 +4353,7 @@ run_stage() {
             2>&1
     ) > "$_stage_out_tmp" 3>&- &
     local _stage_pid=$!
+    $_had_monitor || set +m
 
     # Parent-side watchdog: SIGTERM the stage subshell if it outlives
     # stage_timeout, even if the inner timeout(1) wrapper has already
@@ -4355,7 +4382,11 @@ run_stage() {
         # Leave a trace BEFORE signalling so a 143 can be attributed to
         # this watchdog rather than to an external SIGTERM (issue #1047).
         : > "$_stage_out_tmp.wd"
-        kill "$_stage_pid" 2>/dev/null
+        # Signal the whole process group (pgid == stage pid), then
+        # escalate to SIGKILL so a backgrounded child cannot survive.
+        _signal_stage_tree "$_stage_pid" TERM
+        sleep 1
+        _signal_stage_tree "$_stage_pid" KILL
     ) </dev/null >/dev/null 2>&1 3>&- &
     local _stage_watchdog_pid=$!
 
@@ -4371,6 +4402,14 @@ run_stage() {
     # sub-second sleep — never a multi-minute one.
     kill "$_stage_watchdog_pid" 2>/dev/null || true
     wait "$_stage_watchdog_pid" 2>/dev/null || true
+
+    # Reap any survivor of the stage's process group (a child the stage
+    # backgrounded) once the stage is over, so none outlives run_stage.
+    # Only if the group still has live members: with none left the pgid
+    # could since have been recycled for an unrelated process group.
+    if kill -0 -- "-$_stage_pid" 2>/dev/null; then
+        kill -KILL -- "-$_stage_pid" 2>/dev/null || true
+    fi
 
     # The watchdog kills with SIGTERM (exit 143 = 128 + 15); map to
     # the standard timeout exit code (124) so the handling below
@@ -4856,6 +4895,11 @@ for m in re.finditer(r'\[\s*\{', t):
             # own parent-side enforcement of stage_timeout rather than
             # relying on the inner wrapper alone.
             local _esc_raw; _esc_raw=$(mktemp)
+            # Own process group, as in the primary launch, so the watchdog and
+            # final reap can signal the whole tree (see _signal_stage_tree).
+            local _esc_had_monitor=false
+            [[ $- == *m* ]] && _esc_had_monitor=true
+            set -m
             (
                 trap - TERM
                 timeout "$stage_timeout" env -u CLAUDECODE "$CLAUDE_CLI" \
@@ -4870,6 +4914,7 @@ for m in re.finditer(r'\[\s*\{', t):
                     2>&1
             ) > "$_esc_raw" 3>&- &
             local _esc_pid=$!
+            $_esc_had_monitor || set +m
             local _esc_start_ms; _esc_start_ms=$(_epoch_ms)
 
             # Poll in 1s steps rather than one long `sleep $stage_timeout` —
@@ -4886,7 +4931,9 @@ for m in re.finditer(r'\[\s*\{', t):
                     _waited=$(( _waited + 1 ))
                 done
                 : > "$_esc_raw.wd"
-                kill "$_esc_pid" 2>/dev/null
+                _signal_stage_tree "$_esc_pid" TERM
+                sleep 1
+                _signal_stage_tree "$_esc_pid" KILL
             ) </dev/null >/dev/null 2>&1 3>&- &
             local _esc_watchdog_pid=$!
 
@@ -4895,6 +4942,10 @@ for m in re.finditer(r'\[\s*\{', t):
             # Cancel the watchdog; a no-op if it already fired or self-exited.
             kill "$_esc_watchdog_pid" 2>/dev/null || true
             wait "$_esc_watchdog_pid" 2>/dev/null || true
+            # Reap any survivor of the escalated stage's process group.
+            if kill -0 -- "-$_esc_pid" 2>/dev/null; then
+                kill -KILL -- "-$_esc_pid" 2>/dev/null || true
+            fi
 
             # The watchdog kills with SIGTERM (exit 143 = 128 + 15); map to
             # the standard timeout exit code (124) so downstream handling
@@ -13433,7 +13484,7 @@ rebuild_and_health_check() {
 	poll_start_ts=$(date +%s)
 
 	while true; do
-		if curl -sf "$health_url" >/dev/null 2>&1; then
+		if curl -sf --max-time "${HEALTH_REQUEST_TIMEOUT:-5}" "$health_url" >/dev/null 2>&1; then
 			local poll_elapsed=$(( $(date +%s) - poll_start_ts ))
 			local elapsed=$(( $(date +%s) - start_ts ))
 			log "Health check passed in ${poll_elapsed}s"
@@ -13780,7 +13831,9 @@ BASE URL: ${TEST_E2E_BASE_URL:-http://localhost:30004}
 SCREENSHOT DIRECTORY: test-results/
 
 INSTRUCTIONS:
-1. Run the E2E test suite using the command above
+1. Run the E2E test suite using the command above, in the \
+FOREGROUND - never background it (no trailing '&', nohup or setsid) and \
+never leave a server or runner process running when you finish
 2. If tests fail, report the failures with details about what \
 visual/behavioral issues were found
 3. Include screenshot paths from test-results/ in your report

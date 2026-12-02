@@ -103,3 +103,39 @@ teardown() {
 
     grep -q "docker-compose up line" "$err_file"
 }
+
+@test "rebuild_and_health_check fails within its timeout plus one poll when curl hangs" {
+    export DOCKER_BUILD_RC=0
+    # A curl that hangs unless the caller bounds the request with
+    # --max-time / -m; the unbounded hang (20s) outlasts the assertion.
+    cat > "$TEST_TMP/rebuild-bin/curl" <<'EOF2'
+#!/usr/bin/env bash
+limit=20
+while (($# > 0)); do
+    case "$1" in
+        --max-time|-m|--connect-timeout)
+            limit="$2"
+            shift
+            ;;
+        --max-time=*)
+            limit="${1#*=}"
+            ;;
+    esac
+    shift
+done
+sleep "$limit"
+exit 28
+EOF2
+    chmod +x "$TEST_TMP/rebuild-bin/curl"
+
+    local out rc=0 start="$SECONDS"
+    out=$(rebuild_and_health_check "http://localhost:1" 2 2>/dev/null) || rc=$?
+    local took=$((SECONDS - start))
+
+    [ "$rc" -eq 1 ]
+    run jq -r '.health' <<<"$out"
+    [ "$output" = "timeout" ]
+    # stated timeout (2s) + one poll (5s) + a bounded request; the unbounded
+    # hang would take 20s+.
+    [ "$took" -lt 15 ]
+}
