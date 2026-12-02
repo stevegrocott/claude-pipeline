@@ -39,6 +39,7 @@ setup() {
 	: > "${ISSUE_BODY_AGENTS_DIR}/code-reviewer.md"
 	: > "${ISSUE_BODY_AGENTS_DIR}/react-frontend-developer.md"
 	: > "${ISSUE_BODY_AGENTS_DIR}/fastify-backend-developer.md"
+	: > "${ISSUE_BODY_AGENTS_DIR}/playwright-test-developer.md"
 
 	# Sandbox repo root with a .claude/scripts directory so paths resolve.
 	export ISSUE_BODY_REPO_ROOT="${TEST_TMP}/repo"
@@ -530,4 +531,49 @@ _call_vague() {
 		--pr-number "1" --issue-number "2" --reviewer "r"
 	[ "$status" -eq 0 ]
 	[[ "$output" == *"ops/settings.json"* ]]
+}
+
+# =============================================================================
+# 13. Frontend follow-ups get a Playwright E2E task
+# =============================================================================
+
+_call_frontend() {
+	mkdir -p "${ISSUE_BODY_REPO_ROOT}/apps/frontend/src"
+	: > "${ISSUE_BODY_REPO_ROOT}/apps/frontend/src/Page.tsx"
+	export FRONTEND_PATH_PATTERNS='apps/frontend/*'
+	"$GENERATOR" \
+		--title "Fix page layout" \
+		--description "Layout breaks on mobile." \
+		--file-path "apps/frontend/src/Page.tsx" \
+		--pr-number "42" \
+		--issue-number "100" \
+		--reviewer "alice" \
+		"$@"
+}
+
+@test "frontend precise body: has react-frontend-developer and playwright tasks" {
+	run _call_frontend
+	[ "$status" -eq 0 ]
+	[[ "$output" == *'- [ ] `[react-frontend-developer]`'* ]]
+	[[ "$output" == *'- [ ] `[playwright-test-developer]`'* ]]
+}
+
+@test "frontend vague body: also gets a playwright task" {
+	run _call_frontend --type vague
+	[ "$status" -eq 0 ]
+	[[ "$output" == *'- [ ] `[playwright-test-developer]`'* ]]
+}
+
+@test "frontend body: playwright task omitted when agent definition missing" {
+	rm "${ISSUE_BODY_AGENTS_DIR}/playwright-test-developer.md"
+	run _call_frontend
+	[ "$status" -eq 0 ]
+	[[ "$output" == *'[react-frontend-developer]'* ]]
+	[[ "$output" != *'playwright-test-developer'* ]]
+}
+
+@test "backend body: no playwright task" {
+	run _call_precise
+	[ "$status" -eq 0 ]
+	[[ "$output" != *'playwright-test-developer'* ]]
 }
