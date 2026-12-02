@@ -56,6 +56,32 @@ teardown() {
     [ "$status" -eq 124 ]
 }
 
+@test "perl fallback leaves no surviving backgrounded child after timing out" {
+    local pid_file="$TEST_TMP/bg.pid"
+    # Not under `run`: its output capture masks a surviving orphan, which
+    # made this assertion pass against the unfixed implementation.
+    local rc=0
+    _timeout_perl_fallback 1 bash -c \
+        'sleep 30 & echo $! > "$1"; wait' _ "$pid_file" \
+        >/dev/null 2>&1 </dev/null || rc=$?
+    [ "$rc" -eq 124 ]
+    [ -s "$pid_file" ]
+
+    local bg_pid
+    bg_pid=$(< "$pid_file")
+    # Allow the signal a moment to land before asserting the child is gone.
+    local i
+    for i in {1..20}; do
+        kill -0 "$bg_pid" 2>/dev/null || break
+        sleep 0.1
+    done
+    if kill -0 "$bg_pid" 2>/dev/null; then
+        kill "$bg_pid" 2>/dev/null
+        echo "backgrounded child $bg_pid survived the timeout" >&2
+        return 1
+    fi
+}
+
 @test "perl fallback exits 0 when command completes within timeout" {
     run _timeout_perl_fallback 5 true
     [ "$status" -eq 0 ]
