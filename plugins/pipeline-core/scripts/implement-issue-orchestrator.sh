@@ -13450,7 +13450,7 @@ rebuild_and_health_check() {
 	poll_start_ts=$(date +%s)
 
 	while true; do
-		if curl -sf "$health_url" >/dev/null 2>&1; then
+		if curl -sf --max-time 5 "$health_url" >/dev/null 2>&1; then
 			local poll_elapsed=$(( $(date +%s) - poll_start_ts ))
 			local elapsed=$(( $(date +%s) - start_ts ))
 			log "Health check passed in ${poll_elapsed}s"

@@ -167,7 +167,7 @@ poll_health() {
     local deadline=$(( $(date +%s) + HEALTH_TIMEOUT ))
     echo "Polling $HEALTH_URL (timeout ${HEALTH_TIMEOUT}s)..."
     while (( $(date +%s) < deadline )); do
-        if curl -sf "$HEALTH_URL" >/dev/null 2>&1; then
+        if curl -sf --max-time 5 "$HEALTH_URL" >/dev/null 2>&1; then
             echo "Health check passed."
             return 0
         fi
