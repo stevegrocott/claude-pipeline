@@ -2446,10 +2446,11 @@ _assert_e2e_verify_runs_for_scope() {
 
     cd "$TEST_TMP/repo"
     git checkout -q -b feature-e2e-prompt
-    mkdir -p web/src/components
+    mkdir -p web/src/components tests/e2e
     echo "export default () => <div/>;" > web/src/components/Button.tsx
-    git add web/src/components/Button.tsx
-    git commit -q -m "add component"
+    echo "test('a', () => {});" > tests/e2e/a.spec.ts
+    git add web/src/components/Button.tsx tests/e2e/a.spec.ts
+    git commit -q -m "add component and spec"
 
     local prompt_file="$TEST_TMP/e2e_prompt"
     export prompt_file
@@ -2483,6 +2484,106 @@ _assert_e2e_verify_runs_for_scope() {
     [[ "$captured" == *"playwright test"* ]]
 }
 
+# Issue #1330 AC1: the test loop must run only the specs the diff changed,
+# not the consumer's whole E2E suite (about 20 minutes per frontend issue).
+@test "run_test_loop scopes the E2E command to the changed spec only" {
+    export TEST_E2E_CMD="cd web && npx playwright test"
+
+    cd "$TEST_TMP/repo"
+    # b.spec.ts already exists on main, so it is NOT part of the diff.
+    mkdir -p tests/e2e
+    echo "test('b', () => {});" > tests/e2e/b.spec.ts
+    git add tests/e2e/b.spec.ts
+    git commit -q -m "existing spec"
+    git checkout -q -b feature-e2e-scoped-spec
+    mkdir -p web/src/components
+    echo "export default () => <div/>;" > web/src/components/Button.tsx
+    echo "test('a', () => {});" > tests/e2e/a.spec.ts
+    git add web/src/components/Button.tsx tests/e2e/a.spec.ts
+    git commit -q -m "add component and spec"
+
+    local prompt_file="$TEST_TMP/e2e_scoped_prompt"
+    export prompt_file
+
+    run_stage() {
+        local stage_name="$1"
+        local prompt="$2"
+        case "$stage_name" in
+            test-iter-*)
+                printf '%s' "$prompt" > "$prompt_file"
+                echo '{"status":"success","output":{"result":"passed","summary":"Tests passed","validation_result":"passed","validation_summary":"Validated","e2e_result":"passed","e2e_summary":"E2E passed"}}'
+                ;;
+        esac
+    }
+    export -f run_stage
+
+    rebuild_and_health_check() {
+        echo '{"rebuild":"success","health":"healthy","elapsed_secs":1}'
+    }
+    export -f rebuild_and_health_check
+
+    comment_issue() { :; }
+    export -f comment_issue
+
+    run_test_loop "$TEST_TMP/repo" "feature-e2e-scoped-spec" "" "ts-frontend"
+
+    local captured
+    captured=$(< "$prompt_file")
+    [[ "$captured" == *"E2E TEST EXECUTION"* ]] \
+        || fail "E2E section missing when a spec changed; got: $captured"
+    [[ "$captured" == *"playwright test -- tests/e2e/a.spec.ts"* ]] \
+        || fail "E2E command must name the changed spec; got: $captured"
+    [[ "$captured" != *"b.spec.ts"* ]] \
+        || fail "E2E command must not name unchanged specs"
+}
+
+# Issue #1330 AC2: a frontend diff that changes no spec has no E2E step in
+# the test loop; e2e-verify and CI own the full suite.
+@test "run_test_loop omits E2E step for ts-frontend diff with no spec change" {
+    export TEST_E2E_CMD="cd web && npx playwright test"
+
+    cd "$TEST_TMP/repo"
+    git checkout -q -b feature-e2e-no-spec-change
+    mkdir -p web/src/components
+    echo "export default () => <div/>;" > web/src/components/Button.tsx
+    git add web/src/components/Button.tsx
+    git commit -q -m "add component"
+
+    local prompt_file="$TEST_TMP/e2e_nospec_prompt"
+    export prompt_file
+
+    run_stage() {
+        local stage_name="$1"
+        local prompt="$2"
+        case "$stage_name" in
+            test-iter-*)
+                printf '%s' "$prompt" > "$prompt_file"
+                echo '{"result":"passed","summary":"Tests passed","validation_result":"passed","validation_summary":"Validated"}'
+                ;;
+        esac
+    }
+    export -f run_stage
+
+    rebuild_and_health_check() {
+        echo '{"rebuild":"success","health":"healthy","elapsed_secs":1}'
+    }
+    export -f rebuild_and_health_check
+
+    comment_issue() { :; }
+    export -f comment_issue
+
+    run_test_loop "$TEST_TMP/repo" "feature-e2e-no-spec-change" "" \
+        "ts-frontend"
+
+    [[ -f "$prompt_file" ]] || fail "test-iter stage never ran"
+    local captured
+    captured=$(< "$prompt_file")
+    [[ "$captured" != *"E2E TEST EXECUTION"* ]] \
+        || fail "E2E step must be omitted when no spec changed"
+    [[ "$captured" != *"playwright test"* ]] \
+        || fail "full-suite E2E command leaked into the prompt"
+}
+
 # Issue #763 AC7: the schema has accepted e2e_result: 'unmeasured' since
 # #745, but the prompt itself never told the agent the value existed or
 # when to use it — the value was only ever synthesised by the
@@ -2496,10 +2597,11 @@ _assert_e2e_verify_runs_for_scope() {
 
     cd "$TEST_TMP/repo"
     git checkout -q -b feature-e2e-unmeasured-prompt
-    mkdir -p web/src/components
+    mkdir -p web/src/components tests/e2e
     echo "export default () => <div/>;" > web/src/components/Button.tsx
-    git add web/src/components/Button.tsx
-    git commit -q -m "add component"
+    echo "test('a', () => {});" > tests/e2e/a.spec.ts
+    git add web/src/components/Button.tsx tests/e2e/a.spec.ts
+    git commit -q -m "add component and spec"
 
     local prompt_file="$TEST_TMP/e2e_unmeasured_prompt"
     export prompt_file
@@ -2616,10 +2718,11 @@ _assert_e2e_verify_runs_for_scope() {
 
     cd "$TEST_TMP/repo"
     git checkout -q -b feature-e2e-frontend-only
-    mkdir -p web/src
+    mkdir -p web/src tests/e2e
     echo "body { color: blue; }" > web/src/app.css
-    git add web/src/app.css
-    git commit -q -m "add css"
+    echo "test('a', () => {});" > tests/e2e/a.spec.ts
+    git add web/src/app.css tests/e2e/a.spec.ts
+    git commit -q -m "add css and spec"
 
     local prompt_file="$TEST_TMP/frontend_e2e_prompt"
     export prompt_file

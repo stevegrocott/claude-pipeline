@@ -12755,11 +12755,22 @@ run_test_loop() {
     # OR when Playwright specs were found in the changed files
     local e2e_command=""
     local e2e_rebuild_note=""
-    if [[ -n "${TEST_E2E_CMD:-}" ]] && { [[ "$change_scope" == "frontend" || "$change_scope" == "ts-frontend" ]] || [[ -n "$playwright_test_files" ]]; }; then
+    # Scope the E2E step to the specs this diff changed. The helper returns
+    # TEST_E2E_CMD unchanged when no spec changed; then there is nothing to
+    # target, so the step is omitted (and the container rebuild skipped).
+    local targeted_e2e_cmd="${TEST_E2E_CMD:-}"
+    if [[ -n "${TEST_E2E_CMD:-}" && -n "${BASE_BRANCH:-}" ]]; then
+        targeted_e2e_cmd=$(_build_targeted_e2e_cmd "$BASE_BRANCH")
+        targeted_e2e_cmd="${targeted_e2e_cmd//$'\n'/ }"
+    fi
+    if [[ -n "${TEST_E2E_CMD:-}" && -n "${BASE_BRANCH:-}" \
+            && "$targeted_e2e_cmd" == "$TEST_E2E_CMD" ]]; then
+        log "No E2E spec changed in diff — omitting E2E step from test loop"
+    elif [[ -n "${TEST_E2E_CMD:-}" ]] && { [[ "$change_scope" == "frontend" || "$change_scope" == "ts-frontend" ]] || [[ -n "$playwright_test_files" ]]; }; then
         if [[ "${E2E_CONTAINER_REBUILD:-true}" == "false" ]]; then
             log "E2E_CONTAINER_REBUILD=false — skipping container rebuild" \
                 "in test loop"
-            e2e_command="$TEST_E2E_CMD"
+            e2e_command="$targeted_e2e_cmd"
             e2e_rebuild_note="Container rebuild: skipped"
             e2e_rebuild_note+=" (E2E_CONTAINER_REBUILD=false). "
             log "E2E testing enabled for $change_scope scope: $e2e_command"
@@ -12769,7 +12780,7 @@ run_test_loop() {
             local rebuild_json=""
             if rebuild_json=$(rebuild_and_health_check \
                 "${TEST_E2E_BASE_URL:-http://localhost:30004}" 120); then
-                e2e_command="$TEST_E2E_CMD"
+                e2e_command="$targeted_e2e_cmd"
                 e2e_rebuild_note="Container rebuild: success. "
                 log "E2E testing enabled for $change_scope scope: $e2e_command"
             else
