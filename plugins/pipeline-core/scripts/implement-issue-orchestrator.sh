@@ -14237,6 +14237,12 @@ Check test-results/ for failure screenshots to diagnose visual issues.
 
 Fix the frontend code to resolve these E2E failures. Do NOT modify \
 the test files — fix the implementation code.
+
+SCOPE RULE (no new UI): stay within the tasks of issue #$ISSUE_NUMBER. \
+NEVER add a user-visible UI element (button, link, label, banner, \
+field, menu item) that the issue's tasks do not ask for, even if a \
+failing E2E spec expects it. If the spec expects an element the issue \
+never requested, adjust the spec instead of adding the element.
 Commit your changes."
 
 			verify_on_feature_branch "$branch" || true
