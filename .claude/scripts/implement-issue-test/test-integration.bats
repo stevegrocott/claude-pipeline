@@ -1453,6 +1453,27 @@ BATCH_ORCHESTRATOR="${SCRIPT_DIR}/batch-orchestrator.sh"
         fail "BATCH_TERMINAL_STATUSES must include already_implemented"
 }
 
+@test "batch_terminal_statuses_json starts exactly one jq and emits the compact array" {
+    local real_jq
+    real_jq=$(command -v jq)
+    mkdir -p "$TEST_TMP/jqshim"
+    cat > "$TEST_TMP/jqshim/jq" <<EOF
+#!/usr/bin/env bash
+echo x >> "$TEST_TMP/jq-calls"
+exec "$real_jq" "\$@"
+EOF
+    chmod +x "$TEST_TMP/jqshim/jq"
+    : > "$TEST_TMP/jq-calls"
+    load_terminal_status_def
+    local out
+    out=$(PATH="$TEST_TMP/jqshim:$PATH" batch_terminal_statuses_json)
+    [[ "$out" == '["completed","already_done","already_implemented"]' ]] || \
+        fail "unexpected output: $out"
+    local calls
+    calls=$(wc -l < "$TEST_TMP/jq-calls")
+    ((calls == 1)) || fail "expected exactly 1 jq process, got $calls"
+}
+
 @test "batch-orchestrator main loop logs Skipping issue when status is already completed" {
     grep -q 'Skipping issue' "$BATCH_ORCHESTRATOR" || \
         fail "No 'Skipping issue' log message in batch-orchestrator main loop"
