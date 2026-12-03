@@ -1141,3 +1141,40 @@ _set_tasks() {
 	script_content=$(< "$ORCHESTRATOR_SCRIPT")
 	[[ "$script_content" == *'$(_convergence_override_hint "$merge_blocked_reason")'* ]]
 }
+
+# =============================================================================
+# #1327: CI verification of a deferred BATS suite precedes Gate A
+# =============================================================================
+
+@test "merge_pr calls _verify_deferred_bats_via_ci before Gate A blocks on the deferred mark" {
+	# Helper must be defined, and invoked (not just mentioned in a comment)
+	# inside merge_pr, after the branch-evidence recheck and before Gate A's
+	# test:bats_incomplete:* case arm that sets the convergence block.
+	declare -F _verify_deferred_bats_via_ci >/dev/null
+
+	local call_line gate_line recheck_line
+	call_line=$(grep -nE '^[[:space:]]*_verify_deferred_bats_via_ci([[:space:]]|$)' \
+		"$ORCHESTRATOR_SCRIPT" | tail -1 | cut -d: -f1)
+	[[ -n "$call_line" ]]
+
+	recheck_line=$(grep -nE '^[[:space:]]*revalidate_partial_block_against_branch "\$BASE_BRANCH"' \
+		"$ORCHESTRATOR_SCRIPT" | tail -1 | cut -d: -f1)
+	gate_line=$(grep -n '# Gate A — quality-loop convergence failure' \
+		"$ORCHESTRATOR_SCRIPT" | tail -1 | cut -d: -f1)
+	[[ -n "$recheck_line" && -n "$gate_line" ]]
+
+	(( recheck_line < call_line ))
+	(( call_line < gate_line ))
+}
+
+@test "merge_pr call of _verify_deferred_bats_via_ci is outside the BLOCK_MERGE_ON_CONVERGENCE_FAILURE=0 bypass branch" {
+	# The bypass branch only logs; a call placed inside the else arm (after the
+	# gate decision) would run too late to clear the mark.
+	local call_line else_line
+	call_line=$(grep -nE '^[[:space:]]*_verify_deferred_bats_via_ci([[:space:]]|$)' \
+		"$ORCHESTRATOR_SCRIPT" | tail -1 | cut -d: -f1)
+	else_line=$(grep -n 'BLOCK_MERGE_ON_CONVERGENCE_FAILURE:-1.*== "0"' \
+		"$ORCHESTRATOR_SCRIPT" | tail -1 | cut -d: -f1)
+	[[ -n "$call_line" && -n "$else_line" ]]
+	(( call_line < else_line ))
+}
