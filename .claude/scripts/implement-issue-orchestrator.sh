@@ -445,12 +445,11 @@ FULL_SUITE_KILL_GRACE="${FULL_SUITE_KILL_GRACE:-10}"
 # _verify_deferred_bats_via_ci reads the PR's CI checks to measure a BATS suite
 # the local full-suite run could not (#1327). BATS_CI_CHECK_PATTERN is the
 # case-insensitive extended regex a check name must match to count as a BATS
-# check (default "bats"); BATS_CI_WAIT_CAP is the seconds a pending matching
-# check is waited for (default 900); BATS_CI_POLL_INTERVAL is the poll spacing
-# in seconds (default 30).
+# check (default "bats"); BATS_CI_WAIT_MAX is the seconds a pending matching
+# check is waited for (default 900); CI_FIX_RERUN_POLL_INTERVAL (shared with the
+# CI-fix rerun wait) is the poll spacing in seconds (default 15).
 BATS_CI_CHECK_PATTERN="${BATS_CI_CHECK_PATTERN:-bats}"
-BATS_CI_WAIT_CAP="${BATS_CI_WAIT_CAP:-900}"
-BATS_CI_POLL_INTERVAL="${BATS_CI_POLL_INTERVAL:-30}"
+BATS_CI_WAIT_MAX="${BATS_CI_WAIT_MAX:-900}"
 # Why the last _verify_deferred_bats_via_ci call did not clear the mark; names
 # the CI state. Empty after a green verdict.
 BATS_CI_VERIFY_REASON=""
@@ -11896,7 +11895,7 @@ _supersede_bats_incomplete_marks() {
 # runs the suite, that verdict is as good as a local one: read the PR checks
 # through read-mr-checks.sh, keep those whose name matches
 # BATS_CI_CHECK_PATTERN (and, with HEAD_SHA, only when the PR head is that
-# sha), and wait up to BATS_CI_WAIT_CAP seconds for pending ones. All green
+# sha), and wait up to BATS_CI_WAIT_MAX seconds for pending ones. All green
 # clears test:bats_incomplete:deferred and ONLY that mark; iter, wall-timeout
 # and other incomplete marks stay. No matching check, any failed check, or a
 # check still pending at the cap leaves the mark and sets
@@ -11911,14 +11910,14 @@ _supersede_bats_incomplete_marks() {
 #   0 when the deferred mark was cleared, 1 when the block stands
 _verify_deferred_bats_via_ci() {
 	local _vd_pr="${1:-}" _vd_sha="${2:-}"
-	local _vd_cap="${BATS_CI_WAIT_CAP:-900}"
-	local _vd_interval="${BATS_CI_POLL_INTERVAL:-30}"
+	local _vd_cap="${BATS_CI_WAIT_MAX:-900}"
+	local _vd_interval="${CI_FIX_RERUN_POLL_INTERVAL:-15}"
 	local _vd_pattern="${BATS_CI_CHECK_PATTERN:-bats}"
 	local _vd_start _vd_now _vd_json _vd_state
 	BATS_CI_VERIFY_REASON=""
 
 	[[ "$_vd_cap" =~ ^[0-9]+$ ]] || _vd_cap=900
-	[[ "$_vd_interval" =~ ^[0-9]+$ ]] || _vd_interval=30
+	[[ "$_vd_interval" =~ ^[0-9]+$ ]] || _vd_interval=15
 	if [[ -z "$_vd_pr" ]]; then
 		BATS_CI_VERIFY_REASON="no PR to read BATS CI checks from"
 		return 1
@@ -11958,6 +11957,9 @@ _verify_deferred_bats_via_ci() {
 					fi
 					_vd_kept+=("$_vd_mark")
 				done
+				if ((_vd_dropped > 0)); then
+					_vd_kept+=("test:bats_deferred_ci_verified")
+				fi
 				DEGRADED_STAGES=("${_vd_kept[@]+"${_vd_kept[@]}"}")
 				if [[ -f "${STATUS_FILE:-}" ]]; then
 					local _vd_list="[]"
@@ -17513,6 +17515,29 @@ $(completion_footer)"
         # ---------------------------------------------------------------------
         revalidate_partial_block_against_branch "$BASE_BRANCH"
 
+        # #1327: a BATS suite deferred to the full-suite check that timed out
+        # is unmeasured locally, but green BATS CI checks on the current head
+        # measure it. Try to clear test:bats_incomplete:deferred (and only
+        # that mark) BEFORE Gate A reads DEGRADED_STAGES. Runs regardless of
+        # the BLOCK_MERGE_ON_CONVERGENCE_FAILURE bypass; BATS_CI_VERIFY_REASON
+        # names the CI state when the block stands.
+        local _bats_ci_deferred=false _bats_ci_mark _bats_ci_head
+        for _bats_ci_mark in "${DEGRADED_STAGES[@]+"${DEGRADED_STAGES[@]}"}"; do
+            if [[ "$_bats_ci_mark" == "test:bats_incomplete:deferred" ]]; then
+                _bats_ci_deferred=true
+                break
+            fi
+        done
+        if [[ "$_bats_ci_deferred" == true ]]; then
+            _bats_ci_head=$(git rev-parse HEAD 2>/dev/null || true)
+            _verify_deferred_bats_via_ci "$pr_number" "$_bats_ci_head"
+            if [[ -n "$BATS_CI_VERIFY_REASON" ]]; then
+                log_warn "Deferred BATS mark stands: $BATS_CI_VERIFY_REASON"
+            else
+                log "Deferred BATS mark cleared by CI for PR #$pr_number"
+            fi
+        fi
+
         # ---------------------------------------------------------------------
         # MERGE GATE — refuse to auto-merge when the quality loop bailed via a
         # convergence failure (the reviewer kept flagging the same, likely-real
@@ -17573,6 +17598,9 @@ $(completion_footer)"
                         # exit the loop looking green.
                         test:wall_timeout:*|test:wall_timeout_budget:*|test:max_iterations:*|test:bats_incomplete:*|test:oscillation:*|test:runner_not_started:*|test:failed_without_failures:*)
                             merge_blocked_reason="Test loop convergence failure recorded in degraded_stages: $_ds"
+                            if [[ "$_ds" == "test:bats_incomplete:deferred" && -n "$BATS_CI_VERIFY_REASON" ]]; then
+                                merge_blocked_reason+=" (CI state: $BATS_CI_VERIFY_REASON)"
+                            fi
                             merge_block_kind="convergence"
                             break
                             ;;
