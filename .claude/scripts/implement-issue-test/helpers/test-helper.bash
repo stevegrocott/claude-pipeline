@@ -828,6 +828,27 @@ EOF
     fi
 }
 
+# Load the script-level terminal status definition from batch-orchestrator.sh
+# (BATCH_TERMINAL_STATUSES array, batch_terminal_statuses_json, and
+# is_terminal_status; #1317) into the caller. These live outside any function,
+# so harnesses that extract a single function never see them. Idempotent: the
+# array is readonly, so re-sourcing would fail; skip when already loaded.
+load_terminal_status_def() {
+    local batch_script="$BATCH_ORCHESTRATOR_SCRIPT_PATH"
+    if declare -p BATCH_TERMINAL_STATUSES >/dev/null 2>&1 \
+        && declare -F is_terminal_status >/dev/null 2>&1; then
+        return 0
+    fi
+    local defs_file="$TEST_TMP/batch_terminal_defs.bash"
+    {
+        grep '^readonly BATCH_TERMINAL_STATUSES=' "$batch_script"
+        _extract_function_body batch_terminal_statuses_json "$batch_script"
+        _extract_function_body is_terminal_status "$batch_script"
+    } > "$defs_file"
+    # shellcheck disable=SC1090
+    source "$defs_file"
+}
+
 # Source a single named function from batch-orchestrator.sh in isolation,
 # without running its top-level argument parsing or main loop. Used to
 # functionally test resume behaviour (init_status) without spinning up a
@@ -849,20 +870,7 @@ source_batch_function() {
     # override these after sourcing.
     log() { :; }
 
-    # The terminal status set and its helpers (#1317) live outside any
-    # function; load them once so extracted functions can call them.
-    if ! declare -p BATCH_TERMINAL_STATUSES >/dev/null 2>&1; then
-        local defs_file="$TEST_TMP/batch_terminal_defs.bash"
-        {
-            grep '^readonly BATCH_TERMINAL_STATUSES=' "$batch_script"
-            awk '
-                /^(batch_terminal_statuses_json|is_terminal_status)\(\) \{$/ { capture = 1 }
-                capture { print }
-                capture && /^\}$/ { capture = 0 }
-            ' "$batch_script"
-        } > "$defs_file"
-        source "$defs_file"
-    fi
+    load_terminal_status_def
 
     source "$func_file"
 }
