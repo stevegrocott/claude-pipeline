@@ -442,6 +442,19 @@ FULL_SUITE_NPM_TIMEOUT="${FULL_SUITE_NPM_TIMEOUT:-2700}"
 # See _run_bounded_process_group.
 FULL_SUITE_KILL_GRACE="${FULL_SUITE_KILL_GRACE:-10}"
 
+# _verify_deferred_bats_via_ci reads the PR's CI checks to measure a BATS suite
+# the local full-suite run could not (#1327). BATS_CI_CHECK_PATTERN is the
+# case-insensitive extended regex a check name must match to count as a BATS
+# check (default "bats"); BATS_CI_WAIT_CAP is the seconds a pending matching
+# check is waited for (default 900); BATS_CI_POLL_INTERVAL is the poll spacing
+# in seconds (default 30).
+BATS_CI_CHECK_PATTERN="${BATS_CI_CHECK_PATTERN:-bats}"
+BATS_CI_WAIT_CAP="${BATS_CI_WAIT_CAP:-900}"
+BATS_CI_POLL_INTERVAL="${BATS_CI_POLL_INTERVAL:-30}"
+# Why the last _verify_deferred_bats_via_ci call did not clear the mark; names
+# the CI state. Empty after a green verdict.
+BATS_CI_VERIFY_REASON=""
+
 ORCHESTRATOR_START_EPOCH=$(date +%s)
 declare -a DEGRADED_STAGES=()
 
@@ -11874,6 +11887,112 @@ _supersede_bats_incomplete_marks() {
 	comment_issue "Full-Suite BATS Check: green supersedes bats_incomplete" \
 		"✅ The full BATS suite passed on this branch, so $_sup_removed earlier \`test:bats_incomplete\` mark(s) are superseded by this measured verdict (recorded as \`test:bats_incomplete_superseded\`)." "default"
 	return 0
+}
+
+# _verify_deferred_bats_via_ci PR [HEAD_SHA]
+#
+# A BATS suite deferred to the full-suite check that then timed out or died
+# is unmeasured locally (test:bats_incomplete:deferred). When the PR's CI
+# runs the suite, that verdict is as good as a local one: read the PR checks
+# through read-mr-checks.sh, keep those whose name matches
+# BATS_CI_CHECK_PATTERN (and, with HEAD_SHA, only when the PR head is that
+# sha), and wait up to BATS_CI_WAIT_CAP seconds for pending ones. All green
+# clears test:bats_incomplete:deferred and ONLY that mark; iter, wall-timeout
+# and other incomplete marks stay. No matching check, any failed check, or a
+# check still pending at the cap leaves the mark and sets
+# BATS_CI_VERIFY_REASON to the CI state.
+# Arguments:
+#   $1 - PR number
+#   $2 - optional head sha the checks must be reported on
+# Globals:
+#   DEGRADED_STAGES - the deferred mark is dropped on green
+#   BATS_CI_VERIFY_REASON - set on every call (empty on green)
+# Returns:
+#   0 when the deferred mark was cleared, 1 when the block stands
+_verify_deferred_bats_via_ci() {
+	local _vd_pr="${1:-}" _vd_sha="${2:-}"
+	local _vd_cap="${BATS_CI_WAIT_CAP:-900}"
+	local _vd_interval="${BATS_CI_POLL_INTERVAL:-30}"
+	local _vd_pattern="${BATS_CI_CHECK_PATTERN:-bats}"
+	local _vd_start _vd_now _vd_json _vd_state
+	BATS_CI_VERIFY_REASON=""
+
+	[[ "$_vd_cap" =~ ^[0-9]+$ ]] || _vd_cap=900
+	[[ "$_vd_interval" =~ ^[0-9]+$ ]] || _vd_interval=30
+	if [[ -z "$_vd_pr" ]]; then
+		BATS_CI_VERIFY_REASON="no PR to read BATS CI checks from"
+		return 1
+	fi
+
+	_vd_start=$(date +%s)
+	while true; do
+		_vd_json=$("$PLATFORM_DIR/read-mr-checks.sh" "$_vd_pr" \
+			2>/dev/null || true)
+		# One word: none (no matching check), failed, pending or green.
+		# Anything unreadable, or on another head, is pending.
+		_vd_state=$(jq -r --arg pat "$_vd_pattern" --arg sha "$_vd_sha" '
+			if (($sha != "") and (.head_sha != $sha)) then "pending"
+			else
+				[(.checks // [])[]
+					| select(.name // "" | test($pat; "i"))] as $m
+				| if ($m | length) == 0 then "none"
+				elif any($m[]; ((.status // "" | ascii_downcase)
+						| IN("failure", "error"))
+					or ((.status // "" | ascii_downcase) == "completed"
+						and (.conclusion // "" | ascii_downcase) != "success"))
+					then "failed"
+				elif any($m[]; (.status // "" | ascii_downcase)
+						| IN("completed", "success") | not) then "pending"
+				else "green" end
+			end' <<< "$_vd_json" 2>/dev/null) || _vd_state="pending"
+		[[ -n "$_vd_state" ]] || _vd_state="pending"
+
+		case "$_vd_state" in
+			green)
+				local -a _vd_kept=()
+				local _vd_mark _vd_dropped=0
+				for _vd_mark in "${DEGRADED_STAGES[@]+"${DEGRADED_STAGES[@]}"}"; do
+					if [[ "$_vd_mark" == "test:bats_incomplete:deferred" ]]; then
+						_vd_dropped=$((_vd_dropped + 1))
+						continue
+					fi
+					_vd_kept+=("$_vd_mark")
+				done
+				DEGRADED_STAGES=("${_vd_kept[@]+"${_vd_kept[@]}"}")
+				if [[ -f "${STATUS_FILE:-}" ]]; then
+					local _vd_list="[]"
+					if ((${#DEGRADED_STAGES[@]} > 0)); then
+						_vd_list=$(printf '%s\n' "${DEGRADED_STAGES[@]}" \
+							| jq -R . | jq -s .)
+					fi
+					status_json_write --argjson stages "$_vd_list" \
+						'.degraded_stages = $stages | .last_update = (now | todate)'
+					sync_status_to_log
+				fi
+				log "Deferred BATS suite verified green by CI checks" \
+					"matching '$_vd_pattern' on PR #$_vd_pr —" \
+					"cleared $_vd_dropped test:bats_incomplete:deferred mark(s)"
+				return 0
+				;;
+			none)
+				BATS_CI_VERIFY_REASON="no CI check matching '$_vd_pattern' on PR #$_vd_pr"
+				break
+				;;
+			failed)
+				BATS_CI_VERIFY_REASON="a CI check matching '$_vd_pattern' failed on PR #$_vd_pr"
+				break
+				;;
+		esac
+
+		_vd_now=$(date +%s)
+		if ((_vd_now - _vd_start >= _vd_cap)); then
+			BATS_CI_VERIFY_REASON="CI checks matching '$_vd_pattern' still pending on PR #$_vd_pr after ${_vd_cap}s"
+			break
+		fi
+		sleep "$_vd_interval"
+	done
+	log_warn "Deferred BATS suite not verified by CI: $BATS_CI_VERIFY_REASON"
+	return 1
 }
 
 # _run_root_bats_full_suite SCOPE
