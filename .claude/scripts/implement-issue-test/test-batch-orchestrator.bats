@@ -9456,6 +9456,14 @@ _seed_parked_with_error() {
 	done
 }
 
+# Reads code on stdin, prints lines holding a literal terminal status: any
+# already_done/already_implemented word, a quoted "completed", or an unquoted
+# `== completed` comparison. `$completed` and jq `completed:` are not flagged.
+_terminal_literal_hits() {
+	grep -nE "(^|[^[:alnum:]_])(already_done|already_implemented)([^[:alnum:]_]|$)|[\"']completed[\"']|==[[:space:]]*completed([^[:alnum:]_]|$)" \
+		|| true
+}
+
 @test "#1317: no terminal status name appears in code of the four functions" {
 	local fn body hits
 	for fn in init_status update_progress sweep_implement_followups \
@@ -9465,15 +9473,22 @@ _seed_parked_with_error() {
 		body=$(awk -v f="$fn" '$0 ~ "^"f"\\(\\)"{p=1} p{print} p&&/^\}$/{exit}' \
 			"$BATCH_ORCHESTRATOR_SCRIPT" | grep -vE '^[[:space:]]*#')
 		[[ -n "$body" ]]
-		hits=$(printf '%s\n' "$body" \
-			| grep -nE "(^|[^[:alnum:]_])(already_done|already_implemented)([^[:alnum:]_]|$)|[\"']completed[\"']" \
-			|| true)
+		hits=$(printf '%s\n' "$body" | _terminal_literal_hits)
 		if [[ -n "$hits" ]]; then
 			echo "literal terminal status in $fn:" >&3
 			echo "$hits" >&3
 		fi
 		[[ -z "$hits" ]]
 	done
+}
+
+@test "#1361: static guard flags unquoted == completed, not \$completed or completed:" {
+	local hits
+	hits=$(printf '%s\n' '	if [[ $row_status == completed ]]; then' | _terminal_literal_hits)
+	[[ -n "$hits" ]]
+	hits=$(printf '%s\n' '	jq --argjson completed "$n" ".progress.completed = $completed"' \
+		'	jq -n "{completed: 1}"' | _terminal_literal_hits)
+	[[ -z "$hits" ]]
 }
 
 @test "#1317: is_terminal_status accepts exactly the terminal statuses" {
