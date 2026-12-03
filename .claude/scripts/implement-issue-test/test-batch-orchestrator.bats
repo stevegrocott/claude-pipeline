@@ -1009,6 +1009,41 @@ _assert_follow_ups_901() {
 	done
 }
 
+@test "functional: record_follow_ups warns naming the issue on malformed input, returns 1 (#1320)" {
+	_setup_record_follow_ups || fail "record_follow_ups() not found"
+	local warn_log="$TEST_TMP/warn.out"
+	: > "$warn_log"
+	log_warn() { printf '%s\n' "$*" >> "$warn_log"; }
+
+	local input rc
+	for input in 'not json' '["952"' '"952"' '{"a":"952"}'; do
+		: > "$warn_log"
+		rc=0
+		record_follow_ups 901 "$input" 2>/dev/null || rc=$?
+		[[ "$rc" -eq 1 ]] || fail "expected return 1 for '$input' (got: $rc)"
+		grep -q '901' "$warn_log" \
+			|| fail "warning does not name issue 901 for '$input' (got: $(cat "$warn_log"))"
+		grep -qF -- "$input" "$warn_log" \
+			|| fail "warning does not show rejected input '$input' (got: $(cat "$warn_log"))"
+		_assert_follow_ups_901 '["950","951"]'
+	done
+}
+
+@test "functional: record_follow_ups valid input produces no warning (#1320)" {
+	_setup_record_follow_ups || fail "record_follow_ups() not found"
+	local warn_log="$TEST_TMP/warn.out"
+	: > "$warn_log"
+	log_warn() { printf '%s\n' "$*" >> "$warn_log"; }
+
+	local input
+	for input in '[]' ''; do
+		record_follow_ups 901 "$input" || fail "valid input '$input' returned non-zero"
+		[[ ! -s "$warn_log" ]] \
+			|| fail "unexpected warning for '$input' (got: $(cat "$warn_log"))"
+	done
+	_assert_follow_ups_901 '["950","951"]'
+}
+
 @test "functional: record_follow_ups drops overlap and repeats, per issue (#1279)" {
 	_setup_record_follow_ups || fail "record_follow_ups() not found"
 
