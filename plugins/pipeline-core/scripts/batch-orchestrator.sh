@@ -3701,7 +3701,8 @@ jq --argjson trend "$_trend_verdict" '{
     }),
     issues: [.issues[] | {
         number, status, pr, follow_ups, error, deploy_verify_failed,
-        follow_ups_unverified: (.follow_ups_unverified // false)
+        follow_ups_unverified: (.follow_ups_unverified // false),
+        deferred_follow_ups: (.deferred_follow_ups // [])
     }],
     cost_summary: (.cost_summary // null),
     cost_rollup: {
