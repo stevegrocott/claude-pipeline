@@ -328,3 +328,120 @@ _load_root_run_fns() {
 	(( call_line > guard_line ))
 	(( call_line < fi_line ))
 }
+
+# =============================================================================
+# DEFERRED MARK VERIFIED VIA CI (#1327)
+# =============================================================================
+
+# Load _verify_deferred_bats_via_ci with a stub read-mr-checks.sh that prints
+# $TEST_TMP/checks.json. Log output is captured in $TEST_TMP/ci.log.
+_load_ci_verify_fn() {
+	local orch="$BATS_TEST_DIRNAME/../implement-issue-orchestrator.sh"
+	# shellcheck disable=SC1090
+	source <(awk '/^_verify_deferred_bats_via_ci\(\) \{/ {g=1} g {print} g && /^}/ {exit}' "$orch")
+	PLATFORM_DIR="$TEST_TMP/platform"
+	mkdir -p "$PLATFORM_DIR"
+	cat > "$PLATFORM_DIR/read-mr-checks.sh" <<'STUB'
+#!/usr/bin/env bash
+cat "$TEST_TMP/checks.json"
+STUB
+	chmod +x "$PLATFORM_DIR/read-mr-checks.sh"
+	export TEST_TMP
+	: > "$TEST_TMP/ci.log"
+	log() { printf '%s\n' "$*" >> "$TEST_TMP/ci.log"; }
+	log_warn() { printf '%s\n' "$*" >> "$TEST_TMP/ci.log"; }
+	sleep() { :; }
+	export BATS_CI_WAIT_MAX=0 CI_FIX_RERUN_POLL_INTERVAL=0
+	unset BATS_CI_CHECK_PATTERN
+	DEGRADED_STAGES=("test:bats_full_suite_timeout" "test:bats_incomplete:deferred")
+}
+
+_ci_checks() {
+	printf '{"head_sha":"abc","checks":[%s]}' "$1" > "$TEST_TMP/checks.json"
+}
+
+_ci_check() {
+	printf '{"name":"%s","status":"%s","conclusion":"%s"}' "$1" "$2" "$3"
+}
+
+@test "deferred mark cleared when all matching BATS CI checks are green" {
+	_load_ci_verify_fn
+	_ci_checks "$(_ci_check 'Bats Suite (shard 1/4)' completed success),$(_ci_check 'Bats Suite (shard 2/4)' completed success),$(_ci_check Lint completed failure)"
+	_verify_deferred_bats_via_ci 7 || true
+	[[ " ${DEGRADED_STAGES[*]} " != *"test:bats_incomplete:deferred"* ]]
+	[[ " ${DEGRADED_STAGES[*]} " == *" test:bats_deferred_ci_verified"* ]]
+}
+
+@test "deferred mark kept when a matching BATS CI check failed" {
+	_load_ci_verify_fn
+	_ci_checks "$(_ci_check 'Bats Suite (shard 1/4)' completed success),$(_ci_check 'Bats Suite (shard 2/4)' completed failure)"
+	_verify_deferred_bats_via_ci 7 || true
+	[[ " ${DEGRADED_STAGES[*]} " == *" test:bats_incomplete:deferred "* ]]
+	[[ " ${DEGRADED_STAGES[*]} " != *"test:bats_deferred_ci_verified"* ]]
+	grep -qiE 'fail' "$TEST_TMP/ci.log"
+}
+
+@test "deferred mark kept when no check matches the BATS pattern" {
+	_load_ci_verify_fn
+	_ci_checks "$(_ci_check Lint completed success)"
+	_verify_deferred_bats_via_ci 7 || true
+	[[ " ${DEGRADED_STAGES[*]} " == *" test:bats_incomplete:deferred "* ]]
+	[[ " ${DEGRADED_STAGES[*]} " != *"test:bats_deferred_ci_verified"* ]]
+	grep -qiE 'no .*(check|match)|absent|none' "$TEST_TMP/ci.log"
+}
+
+@test "deferred mark kept when the checks list is empty" {
+	_load_ci_verify_fn
+	_ci_checks ""
+	_verify_deferred_bats_via_ci 7 || true
+	[[ " ${DEGRADED_STAGES[*]} " == *" test:bats_incomplete:deferred "* ]]
+}
+
+@test "deferred mark kept when a matching check stays pending past the wait cap" {
+	_load_ci_verify_fn
+	_ci_checks "$(_ci_check 'Bats Suite (shard 1/4)' completed success),$(_ci_check 'Bats Suite (shard 2/4)' in_progress '')"
+	_verify_deferred_bats_via_ci 7 || true
+	[[ " ${DEGRADED_STAGES[*]} " == *" test:bats_incomplete:deferred "* ]]
+	[[ " ${DEGRADED_STAGES[*]} " != *"test:bats_deferred_ci_verified"* ]]
+	grep -qiE 'pending|in_progress|still running|wait' "$TEST_TMP/ci.log"
+}
+
+@test "pending check that turns green within the wait cap clears the mark" {
+	_load_ci_verify_fn
+	export BATS_CI_WAIT_MAX=60
+	_ci_checks "$(_ci_check 'Bats Suite (shard 1/4)' in_progress '')"
+	# Each poll sleeps; flip the checks to green on the first sleep.
+	sleep() { _ci_checks "$(_ci_check 'Bats Suite (shard 1/4)' completed success)"; }
+	_verify_deferred_bats_via_ci 7 || true
+	[[ " ${DEGRADED_STAGES[*]} " != *"test:bats_incomplete:deferred"* ]]
+	[[ " ${DEGRADED_STAGES[*]} " == *" test:bats_deferred_ci_verified"* ]]
+}
+
+@test "BATS_CI_CHECK_PATTERN overrides the default check-name pattern" {
+	_load_ci_verify_fn
+	export BATS_CI_CHECK_PATTERN="unit-tests"
+	_ci_checks "$(_ci_check 'Bats Suite (shard 1/4)' completed success),$(_ci_check 'unit-tests' completed success)"
+	_verify_deferred_bats_via_ci 7 || true
+	[[ " ${DEGRADED_STAGES[*]} " != *"test:bats_incomplete:deferred"* ]]
+	# With the default-matching check failing, the override still ignores it.
+	DEGRADED_STAGES=("test:bats_incomplete:deferred")
+	_ci_checks "$(_ci_check 'Bats Suite (shard 1/4)' completed failure),$(_ci_check 'unit-tests' completed success)"
+	_verify_deferred_bats_via_ci 7 || true
+	[[ " ${DEGRADED_STAGES[*]} " != *"test:bats_incomplete:deferred"* ]]
+}
+
+@test "non-deferred incomplete marks are untouched by the CI verification" {
+	_load_ci_verify_fn
+	DEGRADED_STAGES=("test:bats_incomplete:iter=1" "test:bats_incomplete:wall_timeout")
+	_ci_checks "$(_ci_check 'Bats Suite (shard 1/4)' completed success)"
+	_verify_deferred_bats_via_ci 7 || true
+	[ "${DEGRADED_STAGES[*]}" = "test:bats_incomplete:iter=1 test:bats_incomplete:wall_timeout" ]
+}
+
+@test "other degraded marks survive when the deferred mark is cleared" {
+	_load_ci_verify_fn
+	DEGRADED_STAGES=("test:other" "test:bats_incomplete:deferred")
+	_ci_checks "$(_ci_check 'Bats Suite (shard 1/4)' completed success)"
+	_verify_deferred_bats_via_ci 7 || true
+	[[ " ${DEGRADED_STAGES[*]} " == *" test:other "* ]]
+}
