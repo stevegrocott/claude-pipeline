@@ -9315,6 +9315,23 @@ _envelope_no_denials() {
 	[[ "$(jq -r '.state' <<< "$output")" == completed ]]
 }
 
+@test "functional: summary.json issue rows carry deferred_follow_ups, [] default (#1315)" {
+	local filter status_file
+	filter=$(awk '/^jq --argjson trend/{f=1; next}
+		/summary.json"$/{f=0}
+		f{print}' "$BATCH_ORCHESTRATOR_SCRIPT")
+	filter="{${filter}}"
+	status_file="$TEST_TMP/status.json"
+	jq -n '{state:"completed",base_branch:"main",log_dir:"x",
+		progress:{total:2,completed:2,failed:0},
+		issues:[
+			{number:1,status:"completed",pr:11,deferred_follow_ups:[7,8]},
+			{number:2,status:"completed",pr:12}]}' > "$status_file"
+	run jq --argjson trend '{"warning":false}' "$filter" "$status_file"
+	[ "$status" -eq 0 ] || fail "filter failed: $output"
+	[[ "$(jq -c '[.issues[].deferred_follow_ups]' <<< "$output")" == '[[7,8],[]]' ]]
+}
+
 # =============================================================================
 # #1223: a parked issue that recovers by merge must not keep the failed run's
 # error in the status file or in summary.json
