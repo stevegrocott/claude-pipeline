@@ -26,21 +26,6 @@ setup() {
 	export LOG_FILE="$LOG_BASE/orchestrator.log"
 
 	mkdir -p "$LOG_BASE"
-
-	# Tests below source single functions out of the script; the terminal
-	# status set and its helpers (#1317) are defined outside any function,
-	# so load them here for every test.
-	local defs="$TEST_TMP/terminal-statuses.bash"
-	{
-		grep '^readonly BATCH_TERMINAL_STATUSES=' \
-			"$BATCH_ORCHESTRATOR_SCRIPT"
-		_extract_function_body batch_terminal_statuses_json \
-			"$BATCH_ORCHESTRATOR_SCRIPT"
-		_extract_function_body is_terminal_status \
-			"$BATCH_ORCHESTRATOR_SCRIPT"
-	} > "$defs"
-	# shellcheck disable=SC1090
-	source "$defs"
 }
 
 teardown() {
@@ -465,29 +450,6 @@ _run_process_issue_call_site() {
 # "source the real function" harness exercises the real code the moment it
 # exists.
 
-# Loads the script-level terminal status definition (BATCH_TERMINAL_STATUSES
-# and is_terminal_status, #1317) into the caller. Harnesses that extract a
-# single function body never see script-level state, so without this the jq
-# filters read an empty array and treat every row as non-terminal. A no-op
-# while the script carries no such definition.
-_load_terminal_status_def() {
-	# setup() already sourced the readonly definition; re-sourcing it would
-	# fail with "readonly variable".
-	if declare -p BATCH_TERMINAL_STATUSES >/dev/null 2>&1 \
-		&& declare -F is_terminal_status >/dev/null 2>&1; then
-		return 0
-	fi
-	local def_file="$TEST_TMP/terminal_status_def.bash"
-	awk '
-		!cap && /^(readonly |declare [^ ]+ )?BATCH_TERMINAL_STATUSES=/ { cap = 1 }
-		cap { print; n = gsub(/\047/, "&"); q += n; if (q % 2 == 0) exit }
-	' "$BATCH_ORCHESTRATOR_SCRIPT" > "$def_file"
-	_extract_function_body is_terminal_status "$BATCH_ORCHESTRATOR_SCRIPT" \
-		>> "$def_file"
-	# shellcheck disable=SC1090
-	source "$def_file"
-}
-
 # Sources the real init_status() out of batch-orchestrator.sh so these tests
 # exercise production logic rather than a hand-copied re-implementation.
 source_init_status() {
@@ -497,7 +459,7 @@ source_init_status() {
 	grep -q 'init_status' "$func_file" 2>/dev/null || return 1
 	# shellcheck disable=SC1090
 	source "$func_file"
-	_load_terminal_status_def
+	load_terminal_status_def
 }
 
 @test "functional: init_status writes a batch_fingerprint field to status.json (AC4, #781)" {
@@ -856,7 +818,7 @@ _setup_unswept_followups() {
 	grep -q 'warn_unswept_followups' "$func_file" 2>/dev/null || return 1
 	# shellcheck disable=SC1090
 	source "$func_file"
-	_load_terminal_status_def
+	load_terminal_status_def
 
 	: > "$TEST_TMP/log.out"
 	log() { printf '%s\n' "$*" >> "$TEST_TMP/log.out"; }
@@ -1979,7 +1941,7 @@ _extract_process_pr_changes_requested_block() {
 	}' > "$STATUS_FILE"
 
 	eval "$progress_block"
-	_load_terminal_status_def
+	load_terminal_status_def
 	update_progress
 
 	local final_failed final_skipped
@@ -3420,7 +3382,7 @@ source_sweep_implement_followups() {
 	grep -q 'sweep_implement_followups()' "$func_file" 2>/dev/null || return 1
 	# shellcheck disable=SC1090
 	source "$func_file"
-	_load_terminal_status_def
+	load_terminal_status_def
 }
 
 @test "sweep_implement_followups surfaces depth-2 follow-ups via log_warn but does NOT implement them" {
@@ -5054,6 +5016,7 @@ _gh_call_count() {
 # Loads the real status/progress writers the wait is expected to call on a
 # merge. They are extracted from the script, not re-implemented here.
 _load_status_writers() {
+	load_terminal_status_def
 	local fn body
 	for fn in update_issue_field update_progress \
 		mark_issue_completed_on_merge; do
@@ -7923,7 +7886,7 @@ _run_outcome_arm() {
 			"$BATCH_ORCHESTRATOR_SCRIPT")"
 		eval "$(_extract_function_body update_progress \
 			"$BATCH_ORCHESTRATOR_SCRIPT")"
-		_load_terminal_status_def
+		load_terminal_status_def
 		STATUS_FILE="$o_status_file"
 		BRANCH=main
 		issue_num=1017
@@ -9493,6 +9456,14 @@ _seed_parked_with_error() {
 	done
 }
 
+# Reads code on stdin, prints lines holding a literal terminal status: any
+# already_done/already_implemented word, a quoted "completed", or an unquoted
+# `== completed` comparison. `$completed` and jq `completed:` are not flagged.
+_terminal_literal_hits() {
+	grep -nE "(^|[^[:alnum:]_])(already_done|already_implemented)([^[:alnum:]_]|$)|[\"']completed[\"']|==[[:space:]]*completed([^[:alnum:]_]|$)" \
+		|| true
+}
+
 @test "#1317: no terminal status name appears in code of the four functions" {
 	local fn body hits
 	for fn in init_status update_progress sweep_implement_followups \
@@ -9502,15 +9473,22 @@ _seed_parked_with_error() {
 		body=$(awk -v f="$fn" '$0 ~ "^"f"\\(\\)"{p=1} p{print} p&&/^\}$/{exit}' \
 			"$BATCH_ORCHESTRATOR_SCRIPT" | grep -vE '^[[:space:]]*#')
 		[[ -n "$body" ]]
-		hits=$(printf '%s\n' "$body" \
-			| grep -nE "(^|[^[:alnum:]_])(already_done|already_implemented)([^[:alnum:]_]|$)|[\"']completed[\"']" \
-			|| true)
+		hits=$(printf '%s\n' "$body" | _terminal_literal_hits)
 		if [[ -n "$hits" ]]; then
 			echo "literal terminal status in $fn:" >&3
 			echo "$hits" >&3
 		fi
 		[[ -z "$hits" ]]
 	done
+}
+
+@test "#1361: static guard flags unquoted == completed, not \$completed or completed:" {
+	local hits
+	hits=$(printf '%s\n' '	if [[ $row_status == completed ]]; then' | _terminal_literal_hits)
+	[[ -n "$hits" ]]
+	hits=$(printf '%s\n' '	jq --argjson completed "$n" ".progress.completed = $completed"' \
+		'	jq -n "{completed: 1}"' | _terminal_literal_hits)
+	[[ -z "$hits" ]]
 }
 
 @test "#1317: is_terminal_status accepts exactly the terminal statuses" {
