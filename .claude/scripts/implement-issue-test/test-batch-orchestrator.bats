@@ -9456,6 +9456,26 @@ _load_record_follow_ups() {
 	done
 }
 
+@test "#1317: no terminal status name appears in code of the four functions" {
+	local fn body hits
+	for fn in init_status update_progress sweep_implement_followups \
+		warn_unswept_followups; do
+		# Drop whole-line comments, then look for any terminal status name
+		# as a word or a quoted literal (jq filters, case labels, tests).
+		body=$(awk -v f="$fn" '$0 ~ "^"f"\\(\\)"{p=1} p{print} p&&/^\}$/{exit}' \
+			"$BATCH_ORCHESTRATOR_SCRIPT" | grep -vE '^[[:space:]]*#')
+		[[ -n "$body" ]]
+		hits=$(printf '%s\n' "$body" \
+			| grep -nE "(^|[^[:alnum:]_])(already_done|already_implemented)([^[:alnum:]_]|$)|[\"']completed[\"']" \
+			|| true)
+		if [[ -n "$hits" ]]; then
+			echo "literal terminal status in $fn:" >&3
+			echo "$hits" >&3
+		fi
+		[[ -z "$hits" ]]
+	done
+}
+
 @test "#1317: is_terminal_status accepts exactly the terminal statuses" {
 	local fn
 	fn=$(_extract_function_body is_terminal_status "$BATCH_ORCHESTRATOR_SCRIPT")
