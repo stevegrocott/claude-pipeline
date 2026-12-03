@@ -257,7 +257,7 @@ readonly BATCH_TERMINAL_STATUSES=(completed already_done already_implemented)
 
 # Print BATCH_TERMINAL_STATUSES as a JSON array for `jq --argjson terminal`.
 batch_terminal_statuses_json() {
-	printf '%s\n' "${BATCH_TERMINAL_STATUSES[@]}" | jq -R . | jq -sc .
+	jq -nc '$ARGS.positional' --args "${BATCH_TERMINAL_STATUSES[@]}"
 }
 
 # is_terminal_status <status> — true when the status is in the terminal set.
