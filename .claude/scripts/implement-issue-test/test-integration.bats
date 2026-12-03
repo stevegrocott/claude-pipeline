@@ -1445,8 +1445,12 @@ BATCH_ORCHESTRATOR="${SCRIPT_DIR}/batch-orchestrator.sh"
 @test "batch-orchestrator init_status preserves already_implemented per-issue status on resume" {
     local body
     body=$(awk '/^init_status\(\)/,/^\}$/' "$BATCH_ORCHESTRATOR")
-    [[ "$body" == *'"already_implemented"'* ]] || \
-        fail "init_status must reference 'already_implemented' when rebuilding the issue list"
+    # #1317 deliberately moved the terminal set into BATCH_TERMINAL_STATUSES
+    # (which lists already_implemented); init_status takes it via $terminal.
+    [[ "$body" == *'batch_terminal_statuses_json'* ]] || \
+        fail "init_status must use the shared terminal status set when rebuilding the issue list"
+    grep -q '^readonly BATCH_TERMINAL_STATUSES=.*already_implemented' "$BATCH_ORCHESTRATOR" || \
+        fail "BATCH_TERMINAL_STATUSES must include already_implemented"
 }
 
 @test "batch-orchestrator main loop logs Skipping issue when status is already completed" {

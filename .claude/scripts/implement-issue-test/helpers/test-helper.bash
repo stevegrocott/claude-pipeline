@@ -849,6 +849,21 @@ source_batch_function() {
     # override these after sourcing.
     log() { :; }
 
+    # The terminal status set and its helpers (#1317) live outside any
+    # function; load them once so extracted functions can call them.
+    if ! declare -p BATCH_TERMINAL_STATUSES >/dev/null 2>&1; then
+        local defs_file="$TEST_TMP/batch_terminal_defs.bash"
+        {
+            grep '^readonly BATCH_TERMINAL_STATUSES=' "$batch_script"
+            awk '
+                /^(batch_terminal_statuses_json|is_terminal_status)\(\) \{$/ { capture = 1 }
+                capture { print }
+                capture && /^\}$/ { capture = 0 }
+            ' "$batch_script"
+        } > "$defs_file"
+        source "$defs_file"
+    fi
+
     source "$func_file"
 }
 
