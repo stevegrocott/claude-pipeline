@@ -9491,6 +9491,31 @@ _terminal_literal_hits() {
 	[[ -z "$hits" ]]
 }
 
+@test "#1363: batch_terminal_statuses_json emits the compact array with one jq call" {
+	load_terminal_status_def
+
+	local real_jq shim_dir
+	real_jq=$(command -v jq)
+	shim_dir="$TEST_TMP/jq-shim"
+	mkdir -p "$shim_dir"
+	cat > "$shim_dir/jq" <<EOF
+#!/bin/bash
+echo x >> "$TEST_TMP/jq-calls"
+exec "$real_jq" "\$@"
+EOF
+	chmod +x "$shim_dir/jq"
+	: > "$TEST_TMP/jq-calls"
+
+	local out
+	out=$(PATH="$shim_dir:$PATH" batch_terminal_statuses_json)
+
+	[[ "$out" == '["completed","already_done","already_implemented"]' ]] \
+		|| fail "unexpected output: $out"
+	local calls
+	calls=$(wc -l < "$TEST_TMP/jq-calls" | tr -d ' ')
+	[[ "$calls" -eq 1 ]] || fail "expected 1 jq call, saw $calls"
+}
+
 @test "#1317: is_terminal_status accepts exactly the terminal statuses" {
 	local fn
 	fn=$(_extract_function_body is_terminal_status "$BATCH_ORCHESTRATOR_SCRIPT")
