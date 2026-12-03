@@ -7381,6 +7381,42 @@ FAKE_ORCH
 		|| fail "run 2 batch status: $(< status.json)"
 }
 
+@test "real batch-orchestrator.sh: resume skips a legacy already_implemented parent and counts it as completed (#1313)" {
+	_make_batch_e2e_scripts_copy
+	_install_fake_inner_orchestrator_already_implemented
+	_install_batch_e2e_mocks
+	_init_batch_e2e_repo
+	export FAKE_INNER_ORCH_CALL_LOG="$TEST_TMP/inner-orch-calls.log"
+	export BATCH_WAIT_FOR_MERGE_MAX=0
+
+	run "$BATCH_E2E_ORCH_COPY" --issues "901,902" --branch main
+
+	[[ "$status" -eq 0 ]] \
+		|| fail "run 1 exited $status, expected 0: $output"
+
+	# Seed the legacy row name and force 902 to be re-run, so the batch total
+	# can only reach 2 if update_progress counts already_implemented.
+	jq '(.issues[] | select(.number == "901") | .status) = "already_implemented"
+		| (.issues[] | select(.number == "902") | .status) = "pending"' \
+		status.json > status.json.edit
+	mv status.json.edit status.json
+	: > "$FAKE_INNER_ORCH_CALL_LOG"
+
+	run "$BATCH_E2E_ORCH_COPY" --issues "901,902" --branch main
+
+	[[ "$status" -eq 0 ]] \
+		|| fail "run 2 exited $status, expected 0: $output"
+	[[ "$(< "$FAKE_INNER_ORCH_CALL_LOG")" == "902" ]] \
+		|| fail "run 2 inner calls: $(< "$FAKE_INNER_ORCH_CALL_LOG")"
+	[[ "$output" == *"Skipping issue #901 (already resolved: row is already_implemented)"* ]] \
+		|| fail "no skip log for #901: $output"
+	jq -e '[.issues[] | [.number, .status]]
+			== [["901", "already_implemented"], ["902", "completed"]]
+		and .progress.completed == 2
+		and .progress.pending == 0' status.json > /dev/null \
+		|| fail "run 2 batch status: $(< status.json)"
+}
+
 # =============================================================================
 # #1020: process-pr result with permission_denials produces a WARN
 # =============================================================================
