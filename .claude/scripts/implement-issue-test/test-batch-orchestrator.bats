@@ -1009,6 +1009,28 @@ _assert_follow_ups_901() {
 	done
 }
 
+@test "functional: record_follow_ups drops overlap and repeats, per issue (#1279)" {
+	_setup_record_follow_ups || fail "record_follow_ups() not found"
+
+	record_follow_ups 901 '["951","952","952"]'
+	_assert_follow_ups_901 '["950","951","952"]'
+
+	record_follow_ups 902 '["960","961"]'
+	[[ "$(jq -c '[(.issues[0].follow_ups | sort), (.issues[1].follow_ups | sort)]' \
+		"$STATUS_FILE")" == '[["950","951","952"],["960","961"]]' ]] \
+		|| fail "per-issue union leaked across rows"
+}
+
+@test "functional: process_issue writes follow_ups only through the helper (#1279)" {
+	local body
+	body=$(_extract_function_body process_issue "$BATCH_ORCHESTRATOR_SCRIPT")
+	[[ -n "$body" ]] || fail "process_issue() not found"
+	[[ "$(grep -c 'record_follow_ups "\$issue_num"' <<< "$body")" -eq 3 ]] \
+		|| fail "expected 3 record_follow_ups calls in process_issue"
+	[[ "$body" != *'"follow_ups" "$follow_ups"'* ]] \
+		|| fail "process_issue writes follow_ups directly"
+}
+
 # --- Functional simulation ---
 #
 # Build a mock status.json with mixed issue statuses and verify that the
@@ -9407,49 +9429,6 @@ _seed_parked_with_error() {
 	[[ "$(jq -c '[.status, has("error"), .error]' <<< "$row")" \
 		== '["completed",true,null]' ]] \
 		|| fail "summary still carries the error: $row"
-}
-
-# ---------------------------------------------------------------------------
-# #1279: process_issue() overwrote follow_ups on a re-run, so a parent that
-# reported an empty or different list erased the earlier numbers.
-# ---------------------------------------------------------------------------
-
-_load_record_follow_ups() {
-	local fn body
-	for fn in update_issue_field record_follow_ups; do
-		body=$(_extract_function_body "$fn" "$BATCH_ORCHESTRATOR_SCRIPT")
-		[[ -n "$body" ]] \
-			|| fail "$fn() not defined in batch-orchestrator.sh"
-		eval "$body"
-	done
-	STATUS_FILE="$TEST_TMP/status.json"
-	jq -n '{issues: [
-		{number: "1", follow_ups: ["100", "101"]},
-		{number: "2"}
-	]}' > "$STATUS_FILE"
-}
-
-@test "#1279: record_follow_ups keeps earlier numbers on an empty report" {
-	_load_record_follow_ups
-	record_follow_ups 1 '[]'
-	record_follow_ups 1 ''
-	[[ "$(jq -c '.issues[0].follow_ups' "$STATUS_FILE")" \
-		== '["100","101"]' ]]
-}
-
-@test "#1279: record_follow_ups unions without duplicates, per issue" {
-	_load_record_follow_ups
-	record_follow_ups 1 '["101","102"]'
-	record_follow_ups 2 '["200"]'
-	[[ "$(jq -c '[.issues[].follow_ups]' "$STATUS_FILE")" \
-		== '[["100","101","102"],["200"]]' ]]
-}
-
-@test "#1279: process_issue writes follow_ups only through the helper" {
-	local body
-	body=$(_extract_function_body process_issue "$BATCH_ORCHESTRATOR_SCRIPT")
-	[[ "$(grep -c 'record_follow_ups "\$issue_num"' <<< "$body")" -eq 3 ]]
-	[[ "$body" != *'"follow_ups" "$follow_ups"'* ]]
 }
 
 # =============================================================================
