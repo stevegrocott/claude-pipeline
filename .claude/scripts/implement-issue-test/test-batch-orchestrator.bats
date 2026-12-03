@@ -471,6 +471,12 @@ _run_process_issue_call_site() {
 # filters read an empty array and treat every row as non-terminal. A no-op
 # while the script carries no such definition.
 _load_terminal_status_def() {
+	# setup() already sourced the readonly definition; re-sourcing it would
+	# fail with "readonly variable".
+	if declare -p BATCH_TERMINAL_STATUSES >/dev/null 2>&1 \
+		&& declare -F is_terminal_status >/dev/null 2>&1; then
+		return 0
+	fi
 	local def_file="$TEST_TMP/terminal_status_def.bash"
 	awk '
 		!cap && /^(readonly |declare [^ ]+ )?BATCH_TERMINAL_STATUSES=/ { cap = 1 }
