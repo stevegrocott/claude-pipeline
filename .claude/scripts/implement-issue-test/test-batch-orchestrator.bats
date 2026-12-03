@@ -7372,7 +7372,7 @@ FAKE_ORCH
 		|| fail "run 2 exited $status, expected 0: $output"
 	[[ -z "$(< "$FAKE_INNER_ORCH_CALL_LOG")" ]] \
 		|| fail "run 2 inner calls: $(< "$FAKE_INNER_ORCH_CALL_LOG")"
-	[[ "$output" == *"Skipping issue #901 (already"* ]] \
+	[[ "$output" == *"Skipping issue #901 (already resolved: row is already_done)"* ]] \
 		|| fail "no skip log for #901: $output"
 	jq -e '[.issues[] | [.number, .status]]
 			== [["901", "already_done"], ["902", "completed"]]
