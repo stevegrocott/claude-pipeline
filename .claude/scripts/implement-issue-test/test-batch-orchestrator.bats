@@ -450,6 +450,23 @@ _run_process_issue_call_site() {
 # "source the real function" harness exercises the real code the moment it
 # exists.
 
+# Loads the script-level terminal status definition (BATCH_TERMINAL_STATUSES
+# and is_terminal_status, #1317) into the caller. Harnesses that extract a
+# single function body never see script-level state, so without this the jq
+# filters read an empty array and treat every row as non-terminal. A no-op
+# while the script carries no such definition.
+_load_terminal_status_def() {
+	local def_file="$TEST_TMP/terminal_status_def.bash"
+	awk '
+		!cap && /^(readonly |declare [^ ]+ )?BATCH_TERMINAL_STATUSES=/ { cap = 1 }
+		cap { print; n = gsub(/\047/, "&"); q += n; if (q % 2 == 0) exit }
+	' "$BATCH_ORCHESTRATOR_SCRIPT" > "$def_file"
+	_extract_function_body is_terminal_status "$BATCH_ORCHESTRATOR_SCRIPT" \
+		>> "$def_file"
+	# shellcheck disable=SC1090
+	source "$def_file"
+}
+
 # Sources the real init_status() out of batch-orchestrator.sh so these tests
 # exercise production logic rather than a hand-copied re-implementation.
 source_init_status() {
@@ -459,6 +476,7 @@ source_init_status() {
 	grep -q 'init_status' "$func_file" 2>/dev/null || return 1
 	# shellcheck disable=SC1090
 	source "$func_file"
+	_load_terminal_status_def
 }
 
 @test "functional: init_status writes a batch_fingerprint field to status.json (AC4, #781)" {
@@ -817,6 +835,7 @@ _setup_unswept_followups() {
 	grep -q 'warn_unswept_followups' "$func_file" 2>/dev/null || return 1
 	# shellcheck disable=SC1090
 	source "$func_file"
+	_load_terminal_status_def
 
 	: > "$TEST_TMP/log.out"
 	log() { printf '%s\n' "$*" >> "$TEST_TMP/log.out"; }
@@ -1882,6 +1901,7 @@ _extract_process_pr_changes_requested_block() {
 	}' > "$STATUS_FILE"
 
 	eval "$progress_block"
+	_load_terminal_status_def
 	update_progress
 
 	local final_failed final_skipped
@@ -3322,6 +3342,7 @@ source_sweep_implement_followups() {
 	grep -q 'sweep_implement_followups()' "$func_file" 2>/dev/null || return 1
 	# shellcheck disable=SC1090
 	source "$func_file"
+	_load_terminal_status_def
 }
 
 @test "sweep_implement_followups surfaces depth-2 follow-ups via log_warn but does NOT implement them" {
@@ -7824,6 +7845,7 @@ _run_outcome_arm() {
 			"$BATCH_ORCHESTRATOR_SCRIPT")"
 		eval "$(_extract_function_body update_progress \
 			"$BATCH_ORCHESTRATOR_SCRIPT")"
+		_load_terminal_status_def
 		STATUS_FILE="$o_status_file"
 		BRANCH=main
 		issue_num=1017
