@@ -164,7 +164,13 @@ MIGRATION_PATH_PATTERNS="${MIGRATION_PATH_PATTERNS:-}"
 # lockfiles, build manifests, or config snapshots that must travel with
 # the change. Empty by default so nothing extra is staged.
 # e.g., "context/**|package-lock.json|.claude/config/*.lock"
-EXTRA_COMMIT_PATHS="${EXTRA_COMMIT_PATHS:-}"
+# Pipeline JSON schemas are source, not config: they constrain the structured
+# output of the review/implement stages, so a change to a gate often requires
+# changing the schema that carries its verdict. .json is not in the built-in
+# allowlist, so without this the pipeline cannot commit its own schemas.
+# Both copies are listed: ./sync.sh bundle mirrors each schema into the
+# plugin bundle, and Bundle Parity fails if only the canonical copy lands.
+EXTRA_COMMIT_PATHS="${EXTRA_COMMIT_PATHS:-.claude/scripts/schemas/*.json|plugins/pipeline-core/scripts/schemas/*.json}"
 
 # Change-aware deploy tiers — _select_deploy_cmd() selects the deploy command
 # based on which files changed in the merged commit (first match wins):
