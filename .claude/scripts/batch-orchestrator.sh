@@ -249,6 +249,27 @@ readonly RATE_LIMIT_DEFAULT_WAIT=3600  # Default 1 hour if we can't determine wa
 # warnings but NOT auto-implemented to prevent unbounded recursion.
 readonly MAX_FOLLOWUP_DEPTH=1
 
+# Terminal issue statuses: the issue's work is done and a resumed batch must
+# not redo it. already_implemented is the legacy name of already_done. This is
+# the only place the set is listed; jq filters take it as $terminal (from
+# batch_terminal_statuses_json) and shell code calls is_terminal_status.
+readonly BATCH_TERMINAL_STATUSES=(completed already_done already_implemented)
+
+# Print BATCH_TERMINAL_STATUSES as a JSON array for `jq --argjson terminal`.
+batch_terminal_statuses_json() {
+	printf '%s\n' "${BATCH_TERMINAL_STATUSES[@]}" | jq -R . | jq -sc .
+}
+
+# is_terminal_status <status> — true when the status is in the terminal set.
+is_terminal_status() {
+	local status="$1"
+	local terminal
+	for terminal in "${BATCH_TERMINAL_STATUSES[@]}"; do
+		[[ "$status" == "$terminal" ]] && return 0
+	done
+	return 1
+}
+
 # =============================================================================
 # ARGUMENT PARSING
 # =============================================================================
@@ -761,7 +782,8 @@ init_status() {
             # the manifest is a follow-up row: its own follow_ups are depth-2,
             # so they move to deferred_follow_ups (issue #1281), which the
             # sweep never reads, or it would implement them.
-            prior_rows=$(jq -c --arg manifest "${ISSUE_ARRAY[*]}" '
+            prior_rows=$(jq -c --arg manifest "${ISSUE_ARRAY[*]}" \
+                --argjson terminal "$(batch_terminal_statuses_json)" '
                 ($manifest | split(" ")) as $parents
                 | [.issues[]?
                    | .number as $num
@@ -769,9 +791,8 @@ init_status() {
                    | {
                        number: $num,
                        is_parent: $is_parent,
-                       status: (if .status == "completed"
-                                   or .status == "already_done"
-                                   or .status == "already_implemented"
+                       status: (if (.status as $s | $terminal
+                                    | index($s) != null)
                                 then .status else "pending" end),
                        follow_ups:
                            (if $is_parent then .follow_ups // [] else [] end),
@@ -851,9 +872,9 @@ init_status() {
 
     local completed_count
     completed_count=$(printf '%s' "$issues_json" \
-        | jq '[.[] | select(.status == "completed"
-                            or .status == "already_done"
-                            or .status == "already_implemented")] | length')
+        | jq --argjson terminal "$(batch_terminal_statuses_json)" \
+            '[.[] | select(.status as $s | $terminal
+                           | index($s) != null)] | length')
 
     jq -n \
         --arg state "running" \
@@ -945,10 +966,10 @@ record_follow_ups() {
 }
 
 update_progress() {
-    jq '.progress.completed =
-            ([.issues[] | select(.status == "completed"
-                or .status == "already_done"
-                or .status == "already_implemented")] | length) |
+    jq --argjson terminal "$(batch_terminal_statuses_json)" \
+        '.progress.completed =
+            ([.issues[] | select(.status as $s | $terminal
+                | index($s) != null)] | length) |
         .progress.failed =
             ([.issues[] | select(.status == "failed")] | length) |
         .progress.skipped =
@@ -2940,12 +2961,10 @@ sweep_implement_followups() {
 		row_status=$(jq -r --arg num "$issue_num" \
 			'.issues[] | select(.number == $num) | .status' \
 			"$STATUS_FILE" 2>/dev/null) || row_status=""
-		case "$row_status" in
-			completed|already_done|already_implemented)
-				log "Sweep: #$issue_num row is $row_status — skipping"
-				continue
-				;;
-		esac
+		if is_terminal_status "$row_status"; then
+			log "Sweep: #$issue_num row is $row_status — skipping"
+			continue
+		fi
 
 		# When ENRICH_FOLLOWUPS is false, skip any follow-up that still
 		# carries the needs-explore label — it was never enriched and
@@ -3027,11 +3046,10 @@ warn_unswept_followups() {
 	[[ "$IMPLEMENT_FOLLOWUPS" == true ]] && return 0
 
 	local unswept
-	unswept=$(jq -r --arg manifest "${ISSUE_ARRAY[*]}" '
+	unswept=$(jq -r --arg manifest "${ISSUE_ARRAY[*]}" \
+		--argjson terminal "$(batch_terminal_statuses_json)" '
 		[.issues[]
-		 | select(.status == "completed"
-		          or .status == "already_done"
-		          or .status == "already_implemented")
+		 | select(.status as $s | $terminal | index($s) != null)
 		 | .number] as $finished
 		| ([.issues[].follow_ups[]? | strings] | unique)
 		  - ($manifest | split(" ")) - $finished

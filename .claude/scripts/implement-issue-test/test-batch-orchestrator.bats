@@ -26,6 +26,21 @@ setup() {
 	export LOG_FILE="$LOG_BASE/orchestrator.log"
 
 	mkdir -p "$LOG_BASE"
+
+	# Tests below source single functions out of the script; the terminal
+	# status set and its helpers (#1317) are defined outside any function,
+	# so load them here for every test.
+	local defs="$TEST_TMP/terminal-statuses.bash"
+	{
+		grep '^readonly BATCH_TERMINAL_STATUSES=' \
+			"$BATCH_ORCHESTRATOR_SCRIPT"
+		_extract_function_body batch_terminal_statuses_json \
+			"$BATCH_ORCHESTRATOR_SCRIPT"
+		_extract_function_body is_terminal_status \
+			"$BATCH_ORCHESTRATOR_SCRIPT"
+	} > "$defs"
+	# shellcheck disable=SC1090
+	source "$defs"
 }
 
 teardown() {
@@ -9390,4 +9405,48 @@ _load_record_follow_ups() {
 	body=$(_extract_function_body process_issue "$BATCH_ORCHESTRATOR_SCRIPT")
 	[[ "$(grep -c 'record_follow_ups "\$issue_num"' <<< "$body")" -eq 3 ]]
 	[[ "$body" != *'"follow_ups" "$follow_ups"'* ]]
+}
+
+# =============================================================================
+# ISSUE #1317: one definition of the terminal status set
+# =============================================================================
+
+@test "#1317: terminal status set is defined once with the three statuses" {
+	local defs
+	defs=$(grep -c '^readonly BATCH_TERMINAL_STATUSES=' \
+		"$BATCH_ORCHESTRATOR_SCRIPT")
+	[[ "$defs" -eq 1 ]]
+	grep -q '^readonly BATCH_TERMINAL_STATUSES=(completed already_done already_implemented)$' \
+		"$BATCH_ORCHESTRATOR_SCRIPT"
+}
+
+@test "#1317: no literal terminal status list in the four functions" {
+	local fn body
+	for fn in init_status update_progress sweep_implement_followups \
+		warn_unswept_followups; do
+		body=$(awk -v f="$fn" '$0 ~ "^"f"\\(\\)"{p=1} p{print} p&&/^\}$/{exit}' \
+			"$BATCH_ORCHESTRATOR_SCRIPT")
+		[[ -n "$body" ]]
+		[[ "$body" != *'== "already_done"'* ]]
+		[[ "$body" != *'== "already_implemented"'* ]]
+		[[ "$body" != *'already_done|already_implemented'* ]]
+		[[ "$body" == *terminal* ]]
+	done
+}
+
+@test "#1317: is_terminal_status accepts exactly the terminal statuses" {
+	local fn
+	fn=$(_extract_function_body is_terminal_status "$BATCH_ORCHESTRATOR_SCRIPT")
+	local s
+	run bash -c '
+		BATCH_TERMINAL_STATUSES=(completed already_done already_implemented)
+		'"$fn"'
+		for s in completed already_done already_implemented; do
+			is_terminal_status "$s" || exit 1
+		done
+		for s in pending failed skipped merge_blocked ""; do
+			is_terminal_status "$s" && exit 2
+		done
+		exit 0'
+	[[ "$status" -eq 0 ]]
 }
