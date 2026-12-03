@@ -961,7 +961,11 @@ record_follow_ups() {
 
     merged=$(jq -c --arg num "$issue_num" --argjson new "$new" \
         '([.issues[] | select(.number == $num) | .follow_ups[]?] + $new)
-         | unique' "$STATUS_FILE") || return 1
+         | unique' "$STATUS_FILE") || {
+        log_warn "record_follow_ups: issue #${issue_num}:" \
+            "rejected malformed follow_ups input: ${new:0:200}"
+        return 1
+    }
     update_issue_field "$issue_num" "follow_ups" "$merged" "true"
 }
 
