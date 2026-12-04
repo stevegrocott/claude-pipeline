@@ -1018,16 +1018,6 @@ _assert_follow_ups_901() {
 		|| fail "per-issue union leaked across rows"
 }
 
-@test "functional: process_issue writes follow_ups only through the helper (#1279)" {
-	local body
-	body=$(_extract_function_body process_issue "$BATCH_ORCHESTRATOR_SCRIPT")
-	[[ -n "$body" ]] || fail "process_issue() not found"
-	[[ "$(grep -c 'record_follow_ups "\$issue_num"' <<< "$body")" -eq 3 ]] \
-		|| fail "expected 3 record_follow_ups calls in process_issue"
-	[[ "$body" != *'"follow_ups" "$follow_ups"'* ]] \
-		|| fail "process_issue writes follow_ups directly"
-}
-
 # --- Functional simulation ---
 #
 # Build a mock status.json with mixed issue statuses and verify that the
@@ -7375,6 +7365,45 @@ MOCK_CLAUDE
 		== [["901", "completed"], ["950", "completed"]]' \
 		status.json > /dev/null \
 		|| fail "run 2 batch status: $(< status.json)"
+}
+
+@test "real batch-orchestrator.sh: approved arm with a completed merge on a re-run reporting [] keeps follow-up 950 (#1367)" {
+	_make_batch_e2e_scripts_copy
+	_install_fake_inner_orchestrator
+	_install_batch_e2e_mocks
+	_init_batch_e2e_repo
+	# Every process-pr call approves; the first reports 950, later ones [].
+	cat > "$TEST_TMP/batch_e2e_bin/claude" << 'MOCK_CLAUDE'
+#!/usr/bin/env bash
+if [[ ! -e "$FAKE_CLAUDE_CALLED_MARKER" ]]; then
+	: > "$FAKE_CLAUDE_CALLED_MARKER"
+	echo '{"result":"mocked","structured_output":{"status":"approved","follow_up_issues":["950"]}}'
+	exit 0
+fi
+echo '{"result":"mocked","structured_output":{"status":"approved","follow_up_issues":[]}}'
+MOCK_CLAUDE
+	# The scripted merge is declined until MERGE_OK_MARKER exists, so run 1
+	# ends failed and run 2 reaches the approved arm's completed-merge path.
+	export MERGE_OK_MARKER="$TEST_TMP/merge-ok"
+	printf '#!/usr/bin/env bash\n[[ -e "$MERGE_OK_MARKER" ]]\n' \
+		> "$BATCH_E2E_SCRIPTS_COPY/platform/merge-mr.sh"
+	chmod +x "$BATCH_E2E_SCRIPTS_COPY/platform/merge-mr.sh"
+	export FAKE_CLAUDE_CALLED_MARKER="$TEST_TMP/claude-called"
+	export FAKE_INNER_ORCH_CALL_LOG="$TEST_TMP/inner-orch-calls.log"
+	export BATCH_WAIT_FOR_MERGE_MAX=0
+
+	run "$BATCH_E2E_ORCH_COPY" --issues "901" --branch main
+
+	jq -e '.issues[0].status == "failed"
+		and .issues[0].follow_ups == ["950"]' status.json > /dev/null \
+		|| fail "run 1 (exit $status) batch status: $(< status.json)"
+
+	: > "$MERGE_OK_MARKER"
+	run "$BATCH_E2E_ORCH_COPY" --issues "901" --branch main
+
+	jq -e '.issues[0].status == "completed"
+		and .issues[0].follow_ups == ["950"]' status.json > /dev/null \
+		|| fail "run 2 (exit $status) lost follow-up 950: $(< status.json)"
 }
 
 # =============================================================================
