@@ -12892,12 +12892,34 @@ run_test_loop() {
         jest_command="npx jest --passWithNoTests $(echo "$jest_test_files" | tr '\n' ' ')"
         log "Explicit Jest test files: $(echo "$jest_test_files" | tr '\n' ' ')"
     else
-        jest_command="npx jest --passWithNoTests --changedSince=$safe_branch"
-        if [[ "$change_scope" != "bash" ]]; then
-            if [[ -n "$changed_test_files" ]]; then
-                log "All changed test files are Playwright specs — falling back to --changedSince=$safe_branch for Jest"
+        # No explicit Jest test file changed: run only the tests related to
+        # the changed source files. A diff with no Jest-relevant source file
+        # (config, YAML, .mjs) runs no Jest at all.
+        local related_raw related_exit related_src="" related_file
+        related_raw=$(timeout "$TEST_LOOP_GIT_TIMEOUT" git -C "$loop_dir" \
+            diff "$BASE_BRANCH"...HEAD --name-only 2>/dev/null)
+        related_exit=$?
+        if (( related_exit == 124 )); then
+            log_warn "test_loop: git diff timed out — using --changedSince fallback"
+            jest_command="npx jest --passWithNoTests --changedSince=$safe_branch"
+        else
+            while IFS= read -r related_file; do
+                [[ -z "$related_file" ]] && continue
+                [[ "$related_file" =~ \.(ts|tsx|js|jsx)$ ]] || continue
+                [[ "$related_file" =~ \.d\.ts$ ]] && continue
+                [[ "$related_file" =~ \.(test|spec)\.[jt]sx?$ ]] && continue
+                related_src="${related_src:+$related_src }$(printf '%q' "$related_file")"
+            done <<< "$related_raw"
+            if [[ -n "$related_src" ]]; then
+                jest_command="npx jest --passWithNoTests --findRelatedTests $related_src"
+                if [[ "$change_scope" != "bash" ]]; then
+                    log "No explicit Jest test files changed — using --findRelatedTests for: $related_src"
+                fi
             else
-                log "No changed test files found — falling back to --changedSince=$safe_branch"
+                jest_command=""
+                if [[ "$change_scope" != "bash" ]]; then
+                    log "No changed Jest-relevant source or test files — skipping Jest"
+                fi
             fi
         fi
     fi
@@ -12932,7 +12954,9 @@ run_test_loop() {
                 # No configured runner. Keep the historical Jest command
                 # rather than running nothing, but say plainly that it is a
                 # guess — this is the case that silently passed before #965.
-                test_command="cd $safe_dir && $jest_command"
+                # Non-JS diff (e.g. .py): no related-test target exists, so
+                # keep the historical guess for this unclassified scope.
+                test_command="cd $safe_dir && ${jest_command:-npx jest --passWithNoTests --changedSince=$safe_branch}"
                 log_warn "Unclassified-code scope and TEST_UNIT_CMD is unset" \
                     "— falling back to Jest, which this repo may not have." \
                     "Set TEST_UNIT_CMD in .claude/config/platform.sh to the" \
@@ -12950,7 +12974,7 @@ run_test_loop() {
                 test_command="cd $safe_dir && ${TEST_UNIT_CMD}"
                 ts_suite_is_blocking=true
             else
-                test_command="cd $safe_dir && $jest_command"
+                test_command="${jest_command:+cd $safe_dir && $jest_command}"
             fi
             ;;
     esac
