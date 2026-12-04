@@ -11918,6 +11918,7 @@ _verify_deferred_bats_via_ci() {
 	local _vd_pattern="${BATS_CI_CHECK_PATTERN:-bats}"
 	local _vd_mm_wait="${BATS_CI_HEAD_MISMATCH_WAIT:-60}"
 	local _vd_start _vd_now _vd_json _vd_state _vd_mm_start="" _vd_pr_head
+	local _vd_sleep _vd_left
 	BATS_CI_VERIFY_REASON=""
 
 	[[ "$_vd_cap" =~ ^[0-9]+$ ]] || _vd_cap=900
@@ -11965,7 +11966,14 @@ _verify_deferred_bats_via_ci() {
 				|| ((_vd_now - _vd_start >= _vd_cap)); then
 				break
 			fi
-			sleep "$_vd_interval"
+			# Clamp the sleep to the smallest of the poll interval, the
+			# remaining mismatch wait and the remaining cap.
+			_vd_sleep=$_vd_interval
+			_vd_left=$((_vd_mm_wait - (_vd_now - _vd_mm_start)))
+			((_vd_left >= _vd_sleep)) || _vd_sleep=$_vd_left
+			_vd_left=$((_vd_cap - (_vd_now - _vd_start)))
+			((_vd_left >= _vd_sleep)) || _vd_sleep=$_vd_left
+			sleep "$_vd_sleep"
 			continue
 		fi
 
