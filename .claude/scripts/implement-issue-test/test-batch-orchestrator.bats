@@ -9573,6 +9573,19 @@ _terminal_literal_hits() {
 	[[ "$calls" -eq 1 ]] || fail "expected 1 jq call, saw $calls"
 }
 
+@test "#1376: load_terminal_status_def defines the json function after a partial load" {
+	# Array and is_terminal_status already present, json function missing.
+	BATCH_TERMINAL_STATUSES=(completed already_done already_implemented)
+	is_terminal_status() { :; }
+	! declare -F batch_terminal_statuses_json >/dev/null 2>&1 \
+		|| fail "precondition: json function already defined"
+
+	load_terminal_status_def
+
+	declare -F batch_terminal_statuses_json >/dev/null 2>&1 \
+		|| fail "batch_terminal_statuses_json not defined after load"
+}
+
 @test "#1317: is_terminal_status accepts exactly the terminal statuses" {
 	local fn
 	fn=$(_extract_function_body is_terminal_status "$BATCH_ORCHESTRATOR_SCRIPT")
