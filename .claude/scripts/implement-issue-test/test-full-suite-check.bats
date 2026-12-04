@@ -558,6 +558,20 @@ _slept_total() { awk '{s += $1} END {print s + 0}' "$TEST_TMP/sleeps"; }
 	[[ " ${DEGRADED_STAGES[*]} " == *" test:bats_incomplete:deferred "* ]]
 }
 
+@test "head mismatch with wait above BATS_CI_WAIT_MAX never sleeps past the cap" {
+	_load_ci_verify_fn
+	_fake_clock
+	export BATS_CI_WAIT_MAX=20 BATS_CI_HEAD_MISMATCH_WAIT=600 CI_FIX_RERUN_POLL_INTERVAL=15
+	_ci_checks_at def "$(_ci_check 'Bats Suite (shard 1/4)' completed success)"
+	_verify_deferred_bats_via_ci 7 abc || true
+	local total
+	total=$(_slept_total)
+	[ "$total" -gt 0 ]
+	[ "$total" -le 20 ]
+	[[ "$BATS_CI_VERIFY_REASON" == *"head mismatch: local abc vs PR def"* ]]
+	[[ " ${DEGRADED_STAGES[*]} " == *" test:bats_incomplete:deferred "* ]]
+}
+
 @test "head that catches up after some mismatch sleeps clears the mark" {
 	_load_ci_verify_fn
 	_fake_clock
