@@ -9314,11 +9314,45 @@ _envelope_no_denials() {
 	[[ "$body" != *exit_code=* ]]
 }
 
-@test "functional: summary.json carries per-issue mark and progress count (#1135)" {
-	local filter status_file
+# Print the body of the summary.json jq filter (the text between the
+# `jq --argjson trend` opener and the `summary.json"` redirect terminator),
+# without the outer braces. Fails with a clear message when either marker is
+# missing, so a reworded script cannot silently yield an empty filter.
+_extract_summary_filter() {
+	local filter
+	grep -q '^jq --argjson trend' "$BATCH_ORCHESTRATOR_SCRIPT" \
+		|| { echo "_extract_summary_filter: opener '^jq --argjson trend' not found in $BATCH_ORCHESTRATOR_SCRIPT" >&2; return 1; }
+	grep -q 'summary.json"$' "$BATCH_ORCHESTRATOR_SCRIPT" \
+		|| { echo "_extract_summary_filter: terminator 'summary.json\"' not found in $BATCH_ORCHESTRATOR_SCRIPT" >&2; return 1; }
 	filter=$(awk '/^jq --argjson trend/{f=1; next}
 		/summary.json"$/{f=0}
 		f{print}' "$BATCH_ORCHESTRATOR_SCRIPT")
+	[[ -n "$filter" ]] \
+		|| { echo "_extract_summary_filter: filter body is empty" >&2; return 1; }
+	printf '%s\n' "$filter"
+}
+
+@test "_extract_summary_filter fails clearly when opener or terminator is missing" {
+	local real="$BATCH_ORCHESTRATOR_SCRIPT" fake="$TEST_TMP/fake-orch.sh"
+	# Opener missing
+	grep -v '^jq --argjson trend' "$real" > "$fake"
+	BATCH_ORCHESTRATOR_SCRIPT="$fake" run _extract_summary_filter
+	[ "$status" -ne 0 ]
+	[[ "$output" == *"opener"* ]] || fail "no opener message: $output"
+	# Terminator missing
+	grep -v 'summary.json"$' "$real" > "$fake"
+	BATCH_ORCHESTRATOR_SCRIPT="$fake" run _extract_summary_filter
+	[ "$status" -ne 0 ]
+	[[ "$output" == *"terminator"* ]] || fail "no terminator message: $output"
+	# Real script works
+	run _extract_summary_filter
+	[ "$status" -eq 0 ]
+	[[ "$output" == *deferred_follow_ups* ]]
+}
+
+@test "functional: summary.json carries per-issue mark and progress count (#1135)" {
+	local filter status_file
+	filter=$(_extract_summary_filter)
 	filter="{${filter}}"
 	[[ -n "$filter" ]]
 	status_file="$TEST_TMP/status.json"
@@ -9337,9 +9371,7 @@ _envelope_no_denials() {
 
 @test "functional: summary.json issue rows carry deferred_follow_ups, [] default (#1315)" {
 	local filter status_file
-	filter=$(awk '/^jq --argjson trend/{f=1; next}
-		/summary.json"$/{f=0}
-		f{print}' "$BATCH_ORCHESTRATOR_SCRIPT")
+	filter=$(_extract_summary_filter)
 	filter="{${filter}}"
 	status_file="$TEST_TMP/status.json"
 	jq -n '{state:"completed",base_branch:"main",log_dir:"x",
@@ -9415,9 +9447,7 @@ _seed_parked_with_error() {
 
 	# The real summary filter, lifted from the script.
 	local filter
-	filter=$(awk '/^jq --argjson trend/{f=1; next}
-		/summary.json"$/{f=0}
-		f{print}' "$BATCH_ORCHESTRATOR_SCRIPT")
+	filter=$(_extract_summary_filter)
 	[[ -n "$filter" ]] || fail "summary filter not found"
 
 	run jq --argjson trend '{"warning":false}' "{${filter}}" "$STATUS_FILE"
