@@ -11902,7 +11902,11 @@ _supersede_bats_incomplete_marks() {
 # clears test:bats_incomplete:deferred and ONLY that mark; iter, wall-timeout
 # and other incomplete marks stay. No matching check, any failed check, or a
 # check still pending at the cap leaves the mark and sets
-# BATS_CI_VERIFY_REASON to the CI state.
+# BATS_CI_VERIFY_REASON to the CI state. A matching check that completed with
+# any conclusion other than success (skipped and neutral included) counts as
+# failed. An invalid BATS_CI_CHECK_PATTERN regex returns 1 at once, naming the
+# pattern, without polling or sleeping. A null PR head_sha with checks present
+# (and a HEAD_SHA to compare) is reported as "PR head unreadable".
 # Arguments:
 #   $1 - PR number
 #   $2 - optional head sha the checks must be reported on
@@ -11930,6 +11934,13 @@ _verify_deferred_bats_via_ci() {
 		return 1
 	fi
 
+	if ! jq -n --arg pat "$_vd_pattern" '"" | test($pat; "i")' \
+		>/dev/null 2>&1; then
+		BATS_CI_VERIFY_REASON="invalid BATS_CI_CHECK_PATTERN regex: '$_vd_pattern'"
+		log_warn "Deferred BATS suite not verified by CI: $BATS_CI_VERIFY_REASON"
+		return 1
+	fi
+
 	_vd_start=$(date +%s)
 	while true; do
 		_vd_json=$("$PLATFORM_DIR/read-mr-checks.sh" "$_vd_pr" \
@@ -11940,6 +11951,7 @@ _verify_deferred_bats_via_ci() {
 		_vd_state=$(jq -r --arg pat "$_vd_pattern" --arg sha "$_vd_sha" '
 			if (.head_sha == null) and (((.checks // []) | length) == 0)
 				then "none"
+			elif (($sha != "") and (.head_sha == null)) then "unreadable"
 			elif (($sha != "") and (.head_sha != $sha)) then "mismatch"
 			else
 				[(.checks // [])[]
@@ -11956,10 +11968,14 @@ _verify_deferred_bats_via_ci() {
 			end' <<< "$_vd_json" 2>/dev/null) || _vd_state="pending"
 		[[ -n "$_vd_state" ]] || _vd_state="pending"
 
-		if [[ "$_vd_state" == "mismatch" ]]; then
+		if [[ "$_vd_state" == "mismatch" || "$_vd_state" == "unreadable" ]]; then
 			_vd_pr_head=$(jq -r '.head_sha // "unknown"' \
 				<<< "$_vd_json" 2>/dev/null) || _vd_pr_head="unknown"
-			BATS_CI_VERIFY_REASON="head mismatch: local $_vd_sha vs PR $_vd_pr_head"
+			if [[ "$_vd_state" == "unreadable" ]]; then
+				BATS_CI_VERIFY_REASON="PR head unreadable: local $_vd_sha vs PR head_sha null"
+			else
+				BATS_CI_VERIFY_REASON="head mismatch: local $_vd_sha vs PR $_vd_pr_head"
+			fi
 			_vd_now=$(date +%s)
 			[[ -n "$_vd_mm_start" ]] || _vd_mm_start=$_vd_now
 			if ((_vd_now - _vd_mm_start >= _vd_mm_wait)) \
