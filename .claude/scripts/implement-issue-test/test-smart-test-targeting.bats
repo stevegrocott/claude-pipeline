@@ -420,11 +420,11 @@ teardown() {
     [ "$calls" -eq 0 ]
 }
 
-@test "run_test_loop falls back to jest --changedSince when no test files changed" {
+@test "run_test_loop uses jest --findRelatedTests when no test files changed" {
     local func_def
     func_def=$(declare -f run_test_loop)
 
-    [[ "$func_def" == *"changedSince"* ]] || [[ "$func_def" == *"--changedSince"* ]]
+    [[ "$func_def" == *"--findRelatedTests"* ]]
 }
 
 @test "run_test_loop references bats for bash scope" {
@@ -493,7 +493,7 @@ test('adds', () => expect(add(2, 3)).toBe(5));" > math.test.ts
     [[ "$captured" == *"math.test.ts"* ]]
 }
 
-@test "run_test_loop uses changedSince fallback when only impl files changed" {
+@test "run_test_loop uses findRelatedTests when only impl files changed" {
     cd "$TEST_TMP/repo"
     git checkout -q -b feature-ts-no-testfiles
 
@@ -523,10 +523,11 @@ test('adds', () => expect(add(2, 3)).toBe(5));" > math.test.ts
 
     run_test_loop "$TEST_TMP/repo" "feature-ts-no-testfiles" "" "typescript"
 
-    # The prompt should use --changedSince fallback
+    # AC1: related-tests targeting on the changed source, not --changedSince
     local captured
     captured=$(< "$prompt_file")
-    [[ "$captured" == *"changedSince"* ]]
+    [[ "$captured" == *"--findRelatedTests utils.ts"* ]]
+    [[ "$captured" != *"changedSince"* ]]
 }
 
 @test "run_test_loop excludes integration test files from explicit jest list" {
@@ -570,7 +571,7 @@ test('adds', () => expect(add(2, 3)).toBe(5));" > math.test.ts
     [[ "$jest_line" != *"integration.test.ts"* ]]
 }
 
-@test "run_test_loop falls back to changedSince when only integration test files changed" {
+@test "run_test_loop runs no Jest when only integration test files changed" {
     cd "$TEST_TMP/repo"
     git checkout -q -b feature-ts-only-integration
 
@@ -610,8 +611,8 @@ test('adds', () => expect(add(2, 3)).toBe(5));" > math.test.ts
     # for a file that was never executed is incoherent.
     expect_not_ok "prompt must not mention the integration test file" \
         grep -qF "integration.test.ts" "$prompt_file"
-    # Should fall back to --changedSince since no non-integration test files exist
-    expect_ok "prompt should fall back to --changedSince" \
+    # No non-integration test or source files exist, so no Jest command
+    expect_not_ok "prompt must not carry a changedSince fallback" \
         grep -qF "changedSince" "$prompt_file"
 }
 
@@ -4126,8 +4127,21 @@ _assert_prompt_runs_unit_cmd() {
     captured=$(< "$prompt_file")
     [[ "$captured" == *"npx jest --passWithNoTests"* ]] || fail \
         "TS consumers must keep the incremental Jest command unchanged"
-    [[ "$captured" == *"--changedSince="* ]] || fail \
-        "the --changedSince fallback must be retained for TS scopes"
+    [[ "$captured" == *"--findRelatedTests src/lib/thing.ts"* ]] || fail \
+        "TS scopes must target related tests of the changed source"
+}
+
+@test "#1393 AC2: a config-only diff runs no Jest and logs why" {
+    unset TEST_UNIT_CMD
+    rm -f "$TEST_TMP/loop_prompt_965"
+    run _capture_loop_prompt_for "config/env-manifest.mjs" "typescript"
+
+    local captured=""
+    [[ -f "$TEST_TMP/loop_prompt_965" ]] && captured=$(< "$TEST_TMP/loop_prompt_965")
+    [[ "$captured" != *"npx jest"* ]] || fail \
+        "a diff with no Jest-relevant file must not run Jest"
+    [[ "$output" == *"skipping Jest"* ]] || fail \
+        "the loop must log why Jest was skipped; got: $output"
 }
 
 @test "#965 AC4: a TypeScript scope WITH TEST_UNIT_CMD still keeps incremental Jest" {
