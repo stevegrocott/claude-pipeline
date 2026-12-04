@@ -570,8 +570,7 @@ _slept_total() { awk '{s += $1} END {print s + 0}' "$TEST_TMP/sleeps"; }
 	_verify_deferred_bats_via_ci 7 abc || true
 	local total
 	total=$(_slept_total)
-	[ "$total" -gt 0 ]
-	[ "$total" -le 10 ]
+	[ "$total" -eq 10 ]
 	[[ "$BATS_CI_VERIFY_REASON" == *"head mismatch: local abc vs PR def"* ]]
 	[[ " ${DEGRADED_STAGES[*]} " == *" test:bats_incomplete:deferred "* ]]
 }
@@ -584,8 +583,7 @@ _slept_total() { awk '{s += $1} END {print s + 0}' "$TEST_TMP/sleeps"; }
 	_verify_deferred_bats_via_ci 7 abc || true
 	local total
 	total=$(_slept_total)
-	[ "$total" -gt 0 ]
-	[ "$total" -le 20 ]
+	[ "$total" -eq 20 ]
 	[[ "$BATS_CI_VERIFY_REASON" == *"head mismatch: local abc vs PR def"* ]]
 	[[ " ${DEGRADED_STAGES[*]} " == *" test:bats_incomplete:deferred "* ]]
 }
