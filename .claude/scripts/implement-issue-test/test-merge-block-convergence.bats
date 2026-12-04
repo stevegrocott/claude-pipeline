@@ -1179,19 +1179,44 @@ _set_tasks() {
 	(( call_line < else_line ))
 }
 
+# Evaluate the REAL deferred-BATS CI block from merge_pr against the current
+# DEGRADED_STAGES, with the helper and log stubbed. Prints the recorded
+# helper calls and log lines so a test can assert skipped-vs-called.
+run_deferred_ci_block() {
+	local block
+	block=$(awk '
+		/local _bats_ci_deferred=false/ { grab=1 }
+		grab { print }
+		grab && /^        fi$/ { exit }
+	' "$ORCHESTRATOR_SCRIPT")
+	[[ -n "$block" && "$block" == *'_verify_deferred_bats_via_ci'* ]] || return 99
+
+	eval "_ci_block() {
+		local pr_number=42
+		BATS_CI_VERIFY_REASON=''
+		_verify_deferred_bats_via_ci() { echo \"HELPER_CALLED \$*\"; }
+		log() { echo \"LOG \$*\"; }
+		log_warn() { echo \"WARN \$*\"; }
+		git() { echo deadbeef; }
+		$block
+	}"
+	_ci_block
+}
+
 @test "merge_pr skips _verify_deferred_bats_via_ci and logs when BLOCK_MERGE_ON_CONVERGENCE_FAILURE=0" {
-	local call_line skip_line guard_line
-	call_line=$(grep -nE '^[[:space:]]*_verify_deferred_bats_via_ci([[:space:]]|$)' \
-		"$ORCHESTRATOR_SCRIPT" | tail -1 | cut -d: -f1)
-	skip_line=$(grep -n 'Skipping deferred BATS CI check' \
-		"$ORCHESTRATOR_SCRIPT" | tail -1 | cut -d: -f1)
-	guard_line=$(sed -n "$((call_line - 8)),${call_line}p" "$ORCHESTRATOR_SCRIPT" |
-		grep -c 'BLOCK_MERGE_ON_CONVERGENCE_FAILURE:-1.*== "0"')
-	[[ -n "$call_line" && -n "$skip_line" ]]
-	# The skip branch sits ahead of the call, in the same if/elif chain.
-	(( skip_line < call_line ))
-	(( guard_line == 1 ))
-	# The call stays reachable without the bypass: it follows an elif.
-	sed -n "$((call_line - 3)),$((call_line - 1))p" "$ORCHESTRATOR_SCRIPT" |
-		grep -q 'elif \[\[ "\$_bats_ci_deferred" == true \]\]'
+	DEGRADED_STAGES=("test:bats_incomplete:deferred")
+	export BLOCK_MERGE_ON_CONVERGENCE_FAILURE=0
+	run run_deferred_ci_block
+	[ "$status" -eq 0 ]
+	[[ "$output" != *HELPER_CALLED* ]]
+	[[ "$output" == *'Skipping deferred BATS CI check'* ]]
+}
+
+@test "merge_pr still calls _verify_deferred_bats_via_ci without the bypass when the deferred mark is present" {
+	DEGRADED_STAGES=("test:bats_incomplete:deferred")
+	unset BLOCK_MERGE_ON_CONVERGENCE_FAILURE
+	run run_deferred_ci_block
+	[ "$status" -eq 0 ]
+	[[ "$output" == *'HELPER_CALLED 42 deadbeef'* ]]
+	[[ "$output" != *'Skipping deferred BATS CI check'* ]]
 }
