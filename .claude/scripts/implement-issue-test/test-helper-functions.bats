@@ -1380,3 +1380,22 @@ WRAPPER
     [ ! -e "$TEST_TMP/repo/.github/workflows/ci.yml" ] || \
         fail "denied file still present in the worktree"
 }
+
+# #1376: load_terminal_status_def must skip loading only when ALL three symbols
+# (BATCH_TERMINAL_STATUSES, is_terminal_status, batch_terminal_statuses_json)
+# already exist. A partial load (array + is_terminal_status only) used to be
+# treated as fully loaded, leaving batch_terminal_statuses_json undefined.
+@test "load_terminal_status_def defines batch_terminal_statuses_json on a partial load" {
+    run bash -c '
+        source "$1"
+        BATCH_ORCHESTRATOR_SCRIPT_PATH="$2"
+        TEST_TMP="$3"
+        BATCH_TERMINAL_STATUSES=(completed)
+        is_terminal_status() { :; }
+        ! declare -F batch_terminal_statuses_json >/dev/null 2>&1 || exit 10
+        load_terminal_status_def
+        declare -F batch_terminal_statuses_json >/dev/null 2>&1
+    ' _ "$BATS_TEST_DIRNAME/helpers/test-helper.bash" \
+        "$BATCH_ORCHESTRATOR_SCRIPT_PATH" "$TEST_TMP"
+    [ "$status" -eq 0 ] || fail "partial load left batch_terminal_statuses_json undefined (status=$status): $output"
+}
