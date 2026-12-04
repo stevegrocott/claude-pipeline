@@ -623,8 +623,11 @@ _slept_total() { awk '{s += $1} END {print s + 0}' "$TEST_TMP/sleeps"; }
 
 @test "null head_sha with checks present reports PR head unreadable" {
 	_load_ci_verify_fn
+	_fake_clock
 	_ci_checks_at null "$(_ci_check 'Bats Suite (shard 1/4)' completed success)"
 	_verify_deferred_bats_via_ci 7 abc || true
+	[ ! -s "$TEST_TMP/sleeps" ]
+	[ "$FAKE_NOW" -eq 1000 ]
 	[[ "$BATS_CI_VERIFY_REASON" == *"PR head unreadable"* ]]
 	[[ "$BATS_CI_VERIFY_REASON" != *"head mismatch"* ]]
 	[[ " ${DEGRADED_STAGES[*]} " == *" test:bats_incomplete:deferred "* ]]
@@ -632,8 +635,11 @@ _slept_total() { awk '{s += $1} END {print s + 0}' "$TEST_TMP/sleeps"; }
 
 @test "real differing head_sha with checks present still reports head mismatch" {
 	_load_ci_verify_fn
+	_fake_clock
 	_ci_checks_at def "$(_ci_check 'Bats Suite (shard 1/4)' completed success)"
 	_verify_deferred_bats_via_ci 7 abc || true
+	[ ! -s "$TEST_TMP/sleeps" ]
+	[ "$FAKE_NOW" -eq 1000 ]
 	[[ "$BATS_CI_VERIFY_REASON" == *"head mismatch: local abc vs PR def"* ]]
 	[[ "$BATS_CI_VERIFY_REASON" != *"unreadable"* ]]
 }
