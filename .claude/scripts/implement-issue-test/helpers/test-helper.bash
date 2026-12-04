@@ -849,6 +849,25 @@ load_terminal_status_def() {
     source "$defs_file"
 }
 
+# Install a jq shim that appends one line to "$TEST_TMP/jq-calls" per
+# invocation, then execs the real jq. Prints the shim directory; callers
+# prepend it to PATH for the command under test and read the count with
+# wc -l "$TEST_TMP/jq-calls".
+install_jq_counting_shim() {
+    local real_jq shim_dir
+    real_jq=$(command -v jq)
+    shim_dir="$TEST_TMP/jq-shim"
+    mkdir -p "$shim_dir"
+    cat > "$shim_dir/jq" <<EOF
+#!/usr/bin/env bash
+echo x >> "$TEST_TMP/jq-calls"
+exec "$real_jq" "\$@"
+EOF
+    chmod +x "$shim_dir/jq"
+    : > "$TEST_TMP/jq-calls"
+    printf '%s\n' "$shim_dir"
+}
+
 # Source a single named function from batch-orchestrator.sh in isolation,
 # without running its top-level argument parsing or main loop. Used to
 # functionally test resume behaviour (init_status) without spinning up a
