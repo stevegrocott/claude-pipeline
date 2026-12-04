@@ -1241,12 +1241,13 @@ run_deferred_ci_block() {
 
 	eval "_ci_block() {
 		local pr_number=42
-		BATS_CI_VERIFY_REASON=''
+		BATS_CI_VERIFY_REASON='${SEED_CI_REASON-}'
 		_verify_deferred_bats_via_ci() { echo \"HELPER_CALLED \$*\"; }
 		log() { echo \"LOG \$*\"; }
 		log_warn() { echo \"WARN \$*\"; }
 		git() { echo deadbeef; }
 		$block
+		echo \"REASON=[\$BATS_CI_VERIFY_REASON]\"
 	}"
 	_ci_block
 }
@@ -1258,6 +1259,15 @@ run_deferred_ci_block() {
 	[ "$status" -eq 0 ]
 	[[ "$output" != *HELPER_CALLED* ]]
 	[[ "$output" == *'Skipping deferred BATS CI check'* ]]
+}
+
+@test "merge_pr skip branch clears a stale BATS_CI_VERIFY_REASON (#1397)" {
+	DEGRADED_STAGES=("test:bats_incomplete:deferred")
+	export BLOCK_MERGE_ON_CONVERGENCE_FAILURE=0
+	SEED_CI_REASON="stale reason from an earlier call" run run_deferred_ci_block
+	[ "$status" -eq 0 ]
+	[[ "$output" == *'Skipping deferred BATS CI check'* ]]
+	[[ "$output" == *'REASON=[]'* ]]
 }
 
 @test "merge_pr still calls _verify_deferred_bats_via_ci without the bypass when the deferred mark is present" {
