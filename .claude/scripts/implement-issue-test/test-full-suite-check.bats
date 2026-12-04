@@ -619,8 +619,7 @@ _slept_total() { awk '{s += $1} END {print s + 0}' "$TEST_TMP/sleeps"; }
 
 # =============================================================================
 # PATTERN VALIDATION, UNREADABLE HEAD, SKIPPED/NEUTRAL (#1372)
-
-
+# =============================================================================
 @test "null head_sha with checks present reports PR head unreadable" {
 	_load_ci_verify_fn
 	_ci_checks_at null "$(_ci_check 'Bats Suite (shard 1/4)' completed success)"
