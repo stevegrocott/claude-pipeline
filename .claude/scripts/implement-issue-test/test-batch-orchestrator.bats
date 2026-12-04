@@ -7372,10 +7372,15 @@ MOCK_CLAUDE
 	_install_fake_inner_orchestrator
 	_install_batch_e2e_mocks
 	_init_batch_e2e_repo
-	# Every process-pr call approves; the first reports 950, later ones [].
+	# Only the first process-pr call reports 950; every other call (any
+	# non-process-pr dispatch, or a later process-pr) reports [].
 	cat > "$TEST_TMP/batch_e2e_bin/claude" << 'MOCK_CLAUDE'
 #!/usr/bin/env bash
-if [[ ! -e "$FAKE_CLAUDE_CALLED_MARKER" ]]; then
+is_process_pr=0
+for arg in "$@"; do
+	[[ "$arg" == */process-pr* ]] && is_process_pr=1
+done
+if [[ "$is_process_pr" -eq 1 && ! -e "$FAKE_CLAUDE_CALLED_MARKER" ]]; then
 	: > "$FAKE_CLAUDE_CALLED_MARKER"
 	echo '{"result":"mocked","structured_output":{"status":"approved","follow_up_issues":["950"]}}'
 	exit 0
@@ -7404,6 +7409,30 @@ MOCK_CLAUDE
 	jq -e '.issues[0].status == "completed"
 		and .issues[0].follow_ups == ["950"]' status.json > /dev/null \
 		|| fail "run 2 (exit $status) lost follow-up 950: $(< status.json)"
+}
+
+@test "#1367 mock claude: a non-process-pr call neither reports 950 nor consumes the first-dispatch marker" {
+	_make_batch_e2e_scripts_copy
+	_install_fake_inner_orchestrator
+	_install_batch_e2e_mocks
+	# Reuse the #1367 mock verbatim, extracted from that test's heredoc.
+	awk '/keeps follow-up 950 \(#1367\)/{f=1} f&&/<< .MOCK_CLAUDE.$/{g=1;next} g&&/^MOCK_CLAUDE$/{exit} g' \
+		"$BATS_TEST_FILENAME" > "$TEST_TMP/batch_e2e_bin/claude"
+	chmod +x "$TEST_TMP/batch_e2e_bin/claude"
+	[[ -s "$TEST_TMP/batch_e2e_bin/claude" ]] || fail "mock not extracted"
+	export FAKE_CLAUDE_CALLED_MARKER="$TEST_TMP/claude-called"
+
+	run "$TEST_TMP/batch_e2e_bin/claude" -p "/plan 901"
+	[[ "$output" != *950* ]] || fail "non-process-pr call reported 950: $output"
+	[[ ! -e "$FAKE_CLAUDE_CALLED_MARKER" ]] \
+		|| fail "non-process-pr call consumed the marker"
+
+	run "$TEST_TMP/batch_e2e_bin/claude" -p "/process-pr 101 901 main"
+	[[ "$output" == *'["950"]'* ]] || fail "first process-pr lost 950: $output"
+
+	run "$TEST_TMP/batch_e2e_bin/claude" -p "/process-pr 101 901 main"
+	[[ "$output" == *'"follow_up_issues":[]'* ]] \
+		|| fail "second process-pr reported 950: $output"
 }
 
 # =============================================================================
