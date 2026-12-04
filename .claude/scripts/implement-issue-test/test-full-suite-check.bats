@@ -430,6 +430,24 @@ _ci_check() {
 	[[ " ${DEGRADED_STAGES[*]} " != *"test:bats_incomplete:deferred"* ]]
 }
 
+@test "invalid BATS_CI_CHECK_PATTERN returns 1 at once, names the pattern and never sleeps" {
+	_load_ci_verify_fn
+	_fake_clock
+	export BATS_CI_WAIT_MAX=600 CI_FIX_RERUN_POLL_INTERVAL=5
+	export BATS_CI_CHECK_PATTERN='bats[unclosed'
+	_ci_checks "$(_ci_check 'Bats Suite (shard 1/4)' completed success)"
+	local rc=0
+	_verify_deferred_bats_via_ci 7 || rc=$?
+	[ "$rc" -eq 1 ]
+	[[ "$BATS_CI_VERIFY_REASON" == *"bats[unclosed"* ]]
+	[[ "$BATS_CI_VERIFY_REASON" == *"invalid"* ]]
+	# No polling: zero sleeps and the whole wait cap untouched.
+	[ "$(_slept_total)" -eq 0 ]
+	[ "$FAKE_NOW" -eq 1000 ]
+	# The deferred mark stands.
+	[[ " ${DEGRADED_STAGES[*]} " == *" test:bats_incomplete:deferred"* ]]
+}
+
 @test "non-deferred incomplete marks are untouched by the CI verification" {
 	_load_ci_verify_fn
 	DEGRADED_STAGES=("test:bats_incomplete:iter=1" "test:bats_incomplete:wall_timeout")
