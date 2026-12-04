@@ -450,6 +450,9 @@ FULL_SUITE_KILL_GRACE="${FULL_SUITE_KILL_GRACE:-10}"
 # CI-fix rerun wait) is the poll spacing in seconds (default 15).
 BATS_CI_CHECK_PATTERN="${BATS_CI_CHECK_PATTERN:-bats}"
 BATS_CI_WAIT_MAX="${BATS_CI_WAIT_MAX:-900}"
+# Seconds a PR head that differs from the local sha is waited on to catch up
+# (default 60, bounded by BATS_CI_WAIT_MAX) before the block stands.
+BATS_CI_HEAD_MISMATCH_WAIT="${BATS_CI_HEAD_MISMATCH_WAIT:-60}"
 # Why the last _verify_deferred_bats_via_ci call did not clear the mark; names
 # the CI state. Empty after a green verdict.
 BATS_CI_VERIFY_REASON=""
@@ -11913,10 +11916,13 @@ _verify_deferred_bats_via_ci() {
 	local _vd_cap="${BATS_CI_WAIT_MAX:-900}"
 	local _vd_interval="${CI_FIX_RERUN_POLL_INTERVAL:-15}"
 	local _vd_pattern="${BATS_CI_CHECK_PATTERN:-bats}"
-	local _vd_start _vd_now _vd_json _vd_state
+	local _vd_mm_wait="${BATS_CI_HEAD_MISMATCH_WAIT:-60}"
+	local _vd_start _vd_now _vd_json _vd_state _vd_mm_start="" _vd_pr_head
 	BATS_CI_VERIFY_REASON=""
 
 	[[ "$_vd_cap" =~ ^[0-9]+$ ]] || _vd_cap=900
+	[[ "$_vd_mm_wait" =~ ^[0-9]+$ ]] || _vd_mm_wait=60
+	((_vd_mm_wait <= _vd_cap)) || _vd_mm_wait=$_vd_cap
 	[[ "$_vd_interval" =~ ^[0-9]+$ ]] || _vd_interval=15
 	if [[ -z "$_vd_pr" ]]; then
 		BATS_CI_VERIFY_REASON="no PR to read BATS CI checks from"
@@ -11927,12 +11933,13 @@ _verify_deferred_bats_via_ci() {
 	while true; do
 		_vd_json=$("$PLATFORM_DIR/read-mr-checks.sh" "$_vd_pr" \
 			2>/dev/null || true)
-		# One word: none (no matching check), failed, pending or green.
-		# Anything unreadable, or on another head, is pending.
+		# One word: none (no matching check), mismatch (PR head is not
+		# the passed sha), failed, pending or green. Anything unreadable
+		# is pending. The null-head test must stay before the head test.
 		_vd_state=$(jq -r --arg pat "$_vd_pattern" --arg sha "$_vd_sha" '
 			if (.head_sha == null) and (((.checks // []) | length) == 0)
 				then "none"
-			elif (($sha != "") and (.head_sha != $sha)) then "pending"
+			elif (($sha != "") and (.head_sha != $sha)) then "mismatch"
 			else
 				[(.checks // [])[]
 					| select(.name // "" | test($pat; "i"))] as $m
@@ -11947,6 +11954,20 @@ _verify_deferred_bats_via_ci() {
 				else "green" end
 			end' <<< "$_vd_json" 2>/dev/null) || _vd_state="pending"
 		[[ -n "$_vd_state" ]] || _vd_state="pending"
+
+		if [[ "$_vd_state" == "mismatch" ]]; then
+			_vd_pr_head=$(jq -r '.head_sha // "unknown"' \
+				<<< "$_vd_json" 2>/dev/null) || _vd_pr_head="unknown"
+			BATS_CI_VERIFY_REASON="head mismatch: local $_vd_sha vs PR $_vd_pr_head"
+			_vd_now=$(date +%s)
+			[[ -n "$_vd_mm_start" ]] || _vd_mm_start=$_vd_now
+			if ((_vd_now - _vd_mm_start >= _vd_mm_wait)) \
+				|| ((_vd_now - _vd_start >= _vd_cap)); then
+				break
+			fi
+			sleep "$_vd_interval"
+			continue
+		fi
 
 		case "$_vd_state" in
 			green)
