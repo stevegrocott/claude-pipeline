@@ -9348,15 +9348,20 @@ _envelope_no_denials() {
 # without the outer braces. Fails with a clear message when either marker is
 # missing, so a reworded script cannot silently yield an empty filter.
 _extract_summary_filter() {
-	local filter
-	grep -q '^jq --argjson trend' "$BATCH_ORCHESTRATOR_SCRIPT" \
+	local out flags filter
+	# One awk pass: flags record whether each marker was seen; the last output
+	# line carries them so the body (everything before it) stays intact.
+	out=$(awk '/^jq --argjson trend/{o=1; f=1; next}
+		/summary.json"$/{t=1; f=0}
+		f{print}
+		END{printf "@@flags %d %d\n", o, t}' "$BATCH_ORCHESTRATOR_SCRIPT")
+	flags=${out##*$'\n'}
+	[[ "$flags" == "@@flags 1 "* ]] \
 		|| { echo "_extract_summary_filter: opener '^jq --argjson trend' not found in $BATCH_ORCHESTRATOR_SCRIPT" >&2; return 1; }
-	grep -q 'summary.json"$' "$BATCH_ORCHESTRATOR_SCRIPT" \
+	[[ "$flags" == "@@flags 1 1" ]] \
 		|| { echo "_extract_summary_filter: terminator 'summary.json\"' not found in $BATCH_ORCHESTRATOR_SCRIPT" >&2; return 1; }
-	filter=$(awk '/^jq --argjson trend/{f=1; next}
-		/summary.json"$/{f=0}
-		f{print}' "$BATCH_ORCHESTRATOR_SCRIPT")
-	[[ -n "$filter" ]] \
+	filter=${out%$'\n'*}
+	[[ "$out" == *$'\n'* && -n "$filter" ]] \
 		|| { echo "_extract_summary_filter: filter body is empty" >&2; return 1; }
 	printf '%s\n' "$filter"
 }
