@@ -17578,6 +17578,7 @@ $(completion_footer)"
         done
         if [[ "$_bats_ci_deferred" == true &&
             "${BLOCK_MERGE_ON_CONVERGENCE_FAILURE:-1}" == "0" ]]; then
+            BATS_CI_VERIFY_REASON=""
             log "Skipping deferred BATS CI check for PR #$pr_number: BLOCK_MERGE_ON_CONVERGENCE_FAILURE=0"
         elif [[ "$_bats_ci_deferred" == true ]]; then
             _bats_ci_head=$(git rev-parse HEAD 2>/dev/null || true)
