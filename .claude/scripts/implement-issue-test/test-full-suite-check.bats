@@ -504,9 +504,11 @@ _ci_checks_at() {
 @test "with a sha, green checks on a different head_sha do not clear the mark" {
 	_load_ci_verify_fn
 	_ci_checks_at def "$(_ci_check 'Bats Suite (shard 1/4)' completed success)"
+	export BATS_CI_HEAD_MISMATCH_WAIT=0
 	_verify_deferred_bats_via_ci 7 abc || true
 	[[ " ${DEGRADED_STAGES[*]} " == *" test:bats_incomplete:deferred "* ]]
 	[[ " ${DEGRADED_STAGES[*]} " != *"test:bats_deferred_ci_verified"* ]]
+	[[ "$BATS_CI_VERIFY_REASON" == *"head mismatch: local abc vs PR def"* ]]
 }
 
 @test "with a sha, green checks on a matching head_sha clear the mark" {
