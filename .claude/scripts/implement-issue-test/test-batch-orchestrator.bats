@@ -9382,6 +9382,7 @@ _extract_summary_filter() {
 	run _extract_summary_filter
 	[ "$status" -eq 0 ]
 	[[ "$output" == *deferred_follow_ups* ]]
+	[[ "$output" == *follow_ups_unverified* ]] || fail "no follow_ups_unverified: $output"
 }
 
 @test "functional: summary.json carries per-issue mark and progress count (#1135)" {
