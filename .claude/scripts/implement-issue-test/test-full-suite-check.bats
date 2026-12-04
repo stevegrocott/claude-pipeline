@@ -443,6 +443,7 @@ _ci_check() {
 	[[ "$BATS_CI_VERIFY_REASON" == *"invalid"* ]]
 	# No polling: zero sleeps and the whole wait cap untouched.
 	[ "$(_slept_total)" -eq 0 ]
+	[ ! -s "$TEST_TMP/sleeps" ]
 	[ "$FAKE_NOW" -eq 1000 ]
 	# The deferred mark stands.
 	[[ " ${DEGRADED_STAGES[*]} " == *" test:bats_incomplete:deferred"* ]]
@@ -618,21 +619,7 @@ _slept_total() { awk '{s += $1} END {print s + 0}' "$TEST_TMP/sleeps"; }
 
 # =============================================================================
 # PATTERN VALIDATION, UNREADABLE HEAD, SKIPPED/NEUTRAL (#1372)
-# =============================================================================
 
-@test "invalid BATS_CI_CHECK_PATTERN returns 1 at once naming the pattern, no sleep" {
-	_load_ci_verify_fn
-	export BATS_CI_WAIT_MAX=600 BATS_CI_CHECK_PATTERN='bats[('
-	: > "$TEST_TMP/sleeps"
-	sleep() { echo "$*" >> "$TEST_TMP/sleeps"; }
-	_ci_checks "$(_ci_check 'Bats Suite' completed success)"
-	run _verify_deferred_bats_via_ci 7
-	[ "$status" -eq 1 ]
-	_verify_deferred_bats_via_ci 7 || true
-	[ ! -s "$TEST_TMP/sleeps" ]
-	[[ "$BATS_CI_VERIFY_REASON" == *"bats[("* ]]
-	[[ " ${DEGRADED_STAGES[*]} " == *" test:bats_incomplete:deferred "* ]]
-}
 
 @test "null head_sha with checks present reports PR head unreadable" {
 	_load_ci_verify_fn
