@@ -972,3 +972,36 @@ run_whole_script() {
 
 	PATH="$TEST_TMP/bin:$PATH" run "$@"
 }
+
+# install_jq_call_counter
+#
+# Installs a counting jq shim in "$TEST_TMP/jq-shim" and truncates
+# "$TEST_TMP/jq-calls". Each jq process started through the shim appends
+# one line to the log, then execs the real jq. The shim only counts when
+# "$JQ_SHIM_DIR" is first on PATH, so callers prefix the command under
+# test:
+#   install_jq_call_counter
+#   out=$(PATH="$JQ_SHIM_DIR:$PATH" some_function)
+#   (($(jq_call_count) == 1 )) || fail "expected one jq call"
+install_jq_call_counter() {
+	local real_jq
+	real_jq=$(command -v jq) || return 1
+	JQ_SHIM_DIR="$TEST_TMP/jq-shim"
+	JQ_CALLS_LOG="$TEST_TMP/jq-calls"
+	mkdir -p "$JQ_SHIM_DIR"
+	{
+		printf '#!/usr/bin/env bash\n'
+		printf 'echo x >> %q\n' "$JQ_CALLS_LOG"
+		printf 'exec %q "$@"\n' "$real_jq"
+	} > "$JQ_SHIM_DIR/jq"
+	chmod +x "$JQ_SHIM_DIR/jq"
+	: > "$JQ_CALLS_LOG"
+	export JQ_SHIM_DIR JQ_CALLS_LOG
+}
+
+# jq_call_count — prints the number of jq calls the shim has recorded.
+jq_call_count() {
+	local n
+	n=$(wc -l < "$JQ_CALLS_LOG") || return 1
+	printf '%s\n' "${n//[[:space:]]/}"
+}
