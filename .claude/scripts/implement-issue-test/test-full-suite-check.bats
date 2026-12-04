@@ -660,6 +660,7 @@ _slept_total() { awk '{s += $1} END {print s + 0}' "$TEST_TMP/sleeps"; }
 	local orch="$BATS_TEST_DIRNAME/../implement-issue-orchestrator.sh"
 	local hdr
 	hdr=$(awk '/^# _verify_deferred_bats_via_ci PR/ {g=1} g && /^_verify_deferred_bats_via_ci\(\)/ {exit} g {print}' "$orch")
+	[[ -n "$hdr" ]]
 	[[ "$hdr" == *"skipped and neutral"* ]]
 	[[ "$hdr" == *"failed"* ]]
 }
