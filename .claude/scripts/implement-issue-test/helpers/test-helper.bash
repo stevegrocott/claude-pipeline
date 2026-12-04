@@ -832,16 +832,24 @@ EOF
 # (BATCH_TERMINAL_STATUSES array, batch_terminal_statuses_json, and
 # is_terminal_status; #1317) into the caller. These live outside any function,
 # so harnesses that extract a single function never see them. Idempotent: the
-# array is readonly, so re-sourcing would fail; skip when already loaded.
+# array is readonly, so re-sourcing would fail; skip only when the array and
+# both functions are already loaded, and never re-declare an existing array.
 load_terminal_status_def() {
     local batch_script="$BATCH_ORCHESTRATOR_SCRIPT_PATH"
-    if declare -p BATCH_TERMINAL_STATUSES >/dev/null 2>&1 \
+    local have_array=false
+    if declare -p BATCH_TERMINAL_STATUSES >/dev/null 2>&1; then
+        have_array=true
+    fi
+    if $have_array \
+        && declare -F batch_terminal_statuses_json >/dev/null 2>&1 \
         && declare -F is_terminal_status >/dev/null 2>&1; then
         return 0
     fi
     local defs_file="$TEST_TMP/batch_terminal_defs.bash"
     {
-        grep '^readonly BATCH_TERMINAL_STATUSES=' "$batch_script"
+        if ! $have_array; then
+            grep '^readonly BATCH_TERMINAL_STATUSES=' "$batch_script"
+        fi
         _extract_function_body batch_terminal_statuses_json "$batch_script"
         _extract_function_body is_terminal_status "$batch_script"
     } > "$defs_file"
