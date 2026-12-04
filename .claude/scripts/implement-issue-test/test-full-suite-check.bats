@@ -445,3 +445,129 @@ _ci_check() {
 	_verify_deferred_bats_via_ci 7 || true
 	[[ " ${DEGRADED_STAGES[*]} " == *" test:other "* ]]
 }
+
+# =============================================================================
+# HEAD SHA HANDLING IN CI VERIFICATION (#1370)
+# =============================================================================
+
+# Checks JSON with an explicit head_sha (null when $1 is "null").
+_ci_checks_at() {
+	local head="$1" checks="$2"
+	if [[ "$head" == "null" ]]; then
+		printf '{"head_sha":null,"checks":[%s]}' "$checks" > "$TEST_TMP/checks.json"
+	else
+		printf '{"head_sha":"%s","checks":[%s]}' "$head" "$checks" > "$TEST_TMP/checks.json"
+	fi
+}
+
+@test "null head_sha with empty checks gives none immediately without sleeping" {
+	_load_ci_verify_fn
+	export BATS_CI_WAIT_MAX=2
+	: > "$TEST_TMP/sleeps"
+	sleep() { echo "$*" >> "$TEST_TMP/sleeps"; }
+	_ci_checks_at null ""
+	_verify_deferred_bats_via_ci 7 abc || true
+	[ ! -s "$TEST_TMP/sleeps" ]
+	[[ " ${DEGRADED_STAGES[*]} " == *" test:bats_incomplete:deferred "* ]]
+	[[ "$BATS_CI_VERIFY_REASON" == *"no CI check"* ]]
+}
+
+@test "non-null head differing from the passed sha with empty checks is a mismatch, not none" {
+	_load_ci_verify_fn
+	_ci_checks_at def ""
+	_verify_deferred_bats_via_ci 7 abc || true
+	[[ "$BATS_CI_VERIFY_REASON" == *"head mismatch: local abc vs PR def"* ]]
+	[[ "$BATS_CI_VERIFY_REASON" != *"no CI check"* ]]
+	[[ " ${DEGRADED_STAGES[*]} " == *" test:bats_incomplete:deferred "* ]]
+}
+
+@test "head mismatch is never reported as still pending and blocks after the mismatch wait" {
+	_load_ci_verify_fn
+	export BATS_CI_WAIT_MAX=600 BATS_CI_HEAD_MISMATCH_WAIT=0
+	_ci_checks_at def "$(_ci_check 'Bats Suite (shard 1/4)' completed success)"
+	_verify_deferred_bats_via_ci 7 abc || true
+	[[ "$BATS_CI_VERIFY_REASON" == *"head mismatch: local abc vs PR def"* ]]
+	[[ "$BATS_CI_VERIFY_REASON" != *"still pending"* ]]
+	[[ " ${DEGRADED_STAGES[*]} " == *" test:bats_incomplete:deferred "* ]]
+}
+
+@test "head that catches up within the mismatch wait lets the checks decide" {
+	_load_ci_verify_fn
+	export BATS_CI_WAIT_MAX=600 BATS_CI_HEAD_MISMATCH_WAIT=60
+	_ci_checks_at def "$(_ci_check 'Bats Suite (shard 1/4)' completed success)"
+	sleep() { _ci_checks_at abc "$(_ci_check 'Bats Suite (shard 1/4)' completed success)"; }
+	_verify_deferred_bats_via_ci 7 abc || true
+	[[ " ${DEGRADED_STAGES[*]} " != *"test:bats_incomplete:deferred"* ]]
+	[[ " ${DEGRADED_STAGES[*]} " == *" test:bats_deferred_ci_verified"* ]]
+}
+
+@test "with a sha, green checks on a different head_sha do not clear the mark" {
+	_load_ci_verify_fn
+	_ci_checks_at def "$(_ci_check 'Bats Suite (shard 1/4)' completed success)"
+	export BATS_CI_HEAD_MISMATCH_WAIT=0
+	_verify_deferred_bats_via_ci 7 abc || true
+	[[ " ${DEGRADED_STAGES[*]} " == *" test:bats_incomplete:deferred "* ]]
+	[[ " ${DEGRADED_STAGES[*]} " != *"test:bats_deferred_ci_verified"* ]]
+	[[ "$BATS_CI_VERIFY_REASON" == *"head mismatch: local abc vs PR def"* ]]
+}
+
+@test "with a sha, green checks on a matching head_sha clear the mark" {
+	_load_ci_verify_fn
+	_ci_checks_at abc "$(_ci_check 'Bats Suite (shard 1/4)' completed success)"
+	_verify_deferred_bats_via_ci 7 abc || true
+	[[ " ${DEGRADED_STAGES[*]} " != *"test:bats_incomplete:deferred"* ]]
+	[[ " ${DEGRADED_STAGES[*]} " == *" test:bats_deferred_ci_verified"* ]]
+}
+
+# Fake clock: sleep advances it, date prints it, so the mismatch wait is
+# measured in simulated seconds and records every requested sleep.
+_fake_clock() {
+	FAKE_NOW=1000
+	: > "$TEST_TMP/sleeps"
+	date() { echo "$FAKE_NOW"; }
+	sleep() { echo "$*" >> "$TEST_TMP/sleeps"; FAKE_NOW=$((FAKE_NOW + $1)); }
+}
+
+_slept_total() { awk '{s += $1} END {print s + 0}' "$TEST_TMP/sleeps"; }
+
+@test "head mismatch sleeps no longer than BATS_CI_HEAD_MISMATCH_WAIT" {
+	_load_ci_verify_fn
+	_fake_clock
+	export BATS_CI_WAIT_MAX=600 BATS_CI_HEAD_MISMATCH_WAIT=10 CI_FIX_RERUN_POLL_INTERVAL=5
+	_ci_checks_at def "$(_ci_check 'Bats Suite (shard 1/4)' completed success)"
+	_verify_deferred_bats_via_ci 7 abc || true
+	local total
+	total=$(_slept_total)
+	[ "$total" -gt 0 ]
+	[ "$total" -le 10 ]
+	[[ "$BATS_CI_VERIFY_REASON" == *"head mismatch: local abc vs PR def"* ]]
+	[[ " ${DEGRADED_STAGES[*]} " == *" test:bats_incomplete:deferred "* ]]
+}
+
+@test "head that catches up after some mismatch sleeps clears the mark" {
+	_load_ci_verify_fn
+	_fake_clock
+	export BATS_CI_WAIT_MAX=600 BATS_CI_HEAD_MISMATCH_WAIT=30 CI_FIX_RERUN_POLL_INTERVAL=5
+	_ci_checks_at def "$(_ci_check 'Bats Suite (shard 1/4)' completed success)"
+	sleep() {
+		echo "$*" >> "$TEST_TMP/sleeps"
+		FAKE_NOW=$((FAKE_NOW + $1))
+		if [ "$(wc -l < "$TEST_TMP/sleeps")" -ge 2 ]; then
+			_ci_checks_at abc "$(_ci_check 'Bats Suite (shard 1/4)' completed success)"
+		fi
+	}
+	_verify_deferred_bats_via_ci 7 abc
+	[ "$(_slept_total)" -le 30 ]
+	[[ " ${DEGRADED_STAGES[*]} " != *"test:bats_incomplete:deferred"* ]]
+	[[ " ${DEGRADED_STAGES[*]} " == *" test:bats_deferred_ci_verified"* ]]
+}
+
+@test "non-numeric BATS_CI_HEAD_MISMATCH_WAIT falls back to the 60 second default" {
+	_load_ci_verify_fn
+	_fake_clock
+	export BATS_CI_WAIT_MAX=600 BATS_CI_HEAD_MISMATCH_WAIT=abc CI_FIX_RERUN_POLL_INTERVAL=15
+	_ci_checks_at def "$(_ci_check 'Bats Suite (shard 1/4)' completed success)"
+	_verify_deferred_bats_via_ci 7 abc || true
+	[ "$(_slept_total)" -eq 60 ]
+	[[ " ${DEGRADED_STAGES[*]} " == *" test:bats_incomplete:deferred "* ]]
+}
