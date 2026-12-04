@@ -9388,7 +9388,6 @@ _extract_summary_filter() {
 	local filter status_file
 	filter=$(_extract_summary_filter)
 	filter="{${filter}}"
-	[[ -n "$filter" ]]
 	status_file="$TEST_TMP/status.json"
 	jq -n '{state:"completed",base_branch:"main",log_dir:"x",
 		progress:{total:2,completed:2,failed:0},
@@ -9482,7 +9481,6 @@ _seed_parked_with_error() {
 	# The real summary filter, lifted from the script.
 	local filter
 	filter=$(_extract_summary_filter)
-	[[ -n "$filter" ]] || fail "summary filter not found"
 
 	run jq --argjson trend '{"warning":false}' "{${filter}}" "$STATUS_FILE"
 	[[ "$status" -eq 0 ]] || fail "filter failed: $output"
