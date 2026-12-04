@@ -17549,9 +17549,10 @@ $(completion_footer)"
         # #1327: a BATS suite deferred to the full-suite check that timed out
         # is unmeasured locally, but green BATS CI checks on the current head
         # measure it. Try to clear test:bats_incomplete:deferred (and only
-        # that mark) BEFORE Gate A reads DEGRADED_STAGES. Runs regardless of
-        # the BLOCK_MERGE_ON_CONVERGENCE_FAILURE bypass; BATS_CI_VERIFY_REASON
-        # names the CI state when the block stands.
+        # that mark) BEFORE Gate A reads DEGRADED_STAGES. Skipped when
+        # BLOCK_MERGE_ON_CONVERGENCE_FAILURE=0: Gate A is bypassed, so the
+        # mark cannot block and the CI lookup would be wasted. Otherwise
+        # BATS_CI_VERIFY_REASON names the CI state when the block stands.
         local _bats_ci_deferred=false _bats_ci_mark _bats_ci_head
         for _bats_ci_mark in "${DEGRADED_STAGES[@]+"${DEGRADED_STAGES[@]}"}"; do
             if [[ "$_bats_ci_mark" == "test:bats_incomplete:deferred" ]]; then
@@ -17559,7 +17560,10 @@ $(completion_footer)"
                 break
             fi
         done
-        if [[ "$_bats_ci_deferred" == true ]]; then
+        if [[ "$_bats_ci_deferred" == true &&
+            "${BLOCK_MERGE_ON_CONVERGENCE_FAILURE:-1}" == "0" ]]; then
+            log "Skipping deferred BATS CI check for PR #$pr_number: BLOCK_MERGE_ON_CONVERGENCE_FAILURE=0"
+        elif [[ "$_bats_ci_deferred" == true ]]; then
             _bats_ci_head=$(git rev-parse HEAD 2>/dev/null || true)
             _verify_deferred_bats_via_ci "$pr_number" "$_bats_ci_head"
             if [[ -n "$BATS_CI_VERIFY_REASON" ]]; then

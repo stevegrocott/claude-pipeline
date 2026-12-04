@@ -1167,9 +1167,9 @@ _set_tasks() {
 	(( call_line < gate_line ))
 }
 
-@test "merge_pr call of _verify_deferred_bats_via_ci is outside the BLOCK_MERGE_ON_CONVERGENCE_FAILURE=0 bypass branch" {
-	# The bypass branch only logs; a call placed inside the else arm (after the
-	# gate decision) would run too late to clear the mark.
+@test "merge_pr call of _verify_deferred_bats_via_ci precedes Gate A's bypass branch" {
+	# A call placed inside Gate A's else arm (after the gate decision) would
+	# run too late to clear the mark.
 	local call_line else_line
 	call_line=$(grep -nE '^[[:space:]]*_verify_deferred_bats_via_ci([[:space:]]|$)' \
 		"$ORCHESTRATOR_SCRIPT" | tail -1 | cut -d: -f1)
@@ -1177,4 +1177,21 @@ _set_tasks() {
 		"$ORCHESTRATOR_SCRIPT" | tail -1 | cut -d: -f1)
 	[[ -n "$call_line" && -n "$else_line" ]]
 	(( call_line < else_line ))
+}
+
+@test "merge_pr skips _verify_deferred_bats_via_ci and logs when BLOCK_MERGE_ON_CONVERGENCE_FAILURE=0" {
+	local call_line skip_line guard_line
+	call_line=$(grep -nE '^[[:space:]]*_verify_deferred_bats_via_ci([[:space:]]|$)' \
+		"$ORCHESTRATOR_SCRIPT" | tail -1 | cut -d: -f1)
+	skip_line=$(grep -n 'Skipping deferred BATS CI check' \
+		"$ORCHESTRATOR_SCRIPT" | tail -1 | cut -d: -f1)
+	guard_line=$(sed -n "$((call_line - 8)),${call_line}p" "$ORCHESTRATOR_SCRIPT" |
+		grep -c 'BLOCK_MERGE_ON_CONVERGENCE_FAILURE:-1.*== "0"')
+	[[ -n "$call_line" && -n "$skip_line" ]]
+	# The skip branch sits ahead of the call, in the same if/elif chain.
+	(( skip_line < call_line ))
+	(( guard_line == 1 ))
+	# The call stays reachable without the bypass: it follows an elif.
+	sed -n "$((call_line - 3)),$((call_line - 1))p" "$ORCHESTRATOR_SCRIPT" |
+		grep -q 'elif \[\[ "\$_bats_ci_deferred" == true \]\]'
 }
