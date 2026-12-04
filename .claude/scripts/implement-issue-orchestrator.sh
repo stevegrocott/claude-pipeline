@@ -11930,7 +11930,9 @@ _verify_deferred_bats_via_ci() {
 		# One word: none (no matching check), failed, pending or green.
 		# Anything unreadable, or on another head, is pending.
 		_vd_state=$(jq -r --arg pat "$_vd_pattern" --arg sha "$_vd_sha" '
-			if (($sha != "") and (.head_sha != $sha)) then "pending"
+			if (.head_sha == null) and (((.checks // []) | length) == 0)
+				then "none"
+			elif (($sha != "") and (.head_sha != $sha)) then "pending"
 			else
 				[(.checks // [])[]
 					| select(.name // "" | test($pat; "i"))] as $m
