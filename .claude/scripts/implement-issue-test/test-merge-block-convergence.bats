@@ -851,6 +851,36 @@ run_gate_a() {
 	[[ "$output" == "|" ]]
 }
 
+@test "Gate A appends the CI state suffix only for the deferred mark with a non-empty reason (#1392)" {
+	local reason="head mismatch: local aaa vs PR bbb"
+
+	# Deferred mark + non-empty reason -> suffix carries the reason text.
+	DEGRADED_STAGES=("test:bats_incomplete:deferred")
+	BATS_CI_VERIFY_REASON="$reason"
+	run run_gate_a
+	if [ "$status" -eq 99 ]; then
+		echo "Gate A arm could not be extracted from $ORCHESTRATOR_SCRIPT (anchor drift)" >&2
+		return 1
+	fi
+	[ "$status" -eq 0 ]
+	[[ "$output" == "convergence|Test loop convergence failure recorded in degraded_stages: test:bats_incomplete:deferred (CI state: $reason)" ]]
+
+	# Deferred mark + empty reason -> no suffix.
+	BATS_CI_VERIFY_REASON=""
+	run run_gate_a
+	[ "$status" -eq 0 ]
+	[[ "$output" == "convergence|Test loop convergence failure recorded in degraded_stages: test:bats_incomplete:deferred" ]]
+	[[ "$output" != *"CI state"* ]]
+
+	# Non-deferred bats_incomplete mark + non-empty reason -> no suffix.
+	BATS_CI_VERIFY_REASON="$reason"
+	DEGRADED_STAGES=("test:bats_incomplete:iter=1")
+	run run_gate_a
+	[ "$status" -eq 0 ]
+	[[ "$output" == "convergence|Test loop convergence failure recorded in degraded_stages: test:bats_incomplete:iter=1" ]]
+	[[ "$output" != *"CI state"* ]]
+}
+
 _load_bats_outcome_for_gate() {
 	local fn
 	for fn in _supersede_bats_incomplete_marks \
