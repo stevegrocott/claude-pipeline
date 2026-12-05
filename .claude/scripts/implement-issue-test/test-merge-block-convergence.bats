@@ -1226,7 +1226,7 @@ extract_deferred_ci_block() {
 		}
 	' "$file")
 	[[ -n "$block" ]] || return 99
-	[[ "$block" == *'elif'* ]] || return 99
+	grep -Eq '^[[:space:]]*elif[[:space:]]' <<<"$block" || return 99
 	[[ "$block" == *'Skipping deferred BATS CI check'* ]] || return 99
 	[[ "$block" == *'_verify_deferred_bats_via_ci'* ]] || return 99
 	printf '%s\n' "$block"
