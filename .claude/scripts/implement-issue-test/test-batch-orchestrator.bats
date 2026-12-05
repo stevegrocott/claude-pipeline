@@ -9382,7 +9382,7 @@ _extract_summary_filter() {
 	# One awk pass: flags record whether each marker was seen; the last output
 	# line carries them so the body (everything before it) stays intact.
 	out=$(awk '/^jq --argjson trend/{o=1; f=1; next}
-		o&&/summary.json"$/{t=1; f=0}
+		f&&/summary.json"$/{t=1; f=0}
 		f{print}
 		END{printf "@@flags %d %d\n", o, t}' "$BATCH_ORCHESTRATOR_SCRIPT")
 	flags=${out##*$'\n'}
