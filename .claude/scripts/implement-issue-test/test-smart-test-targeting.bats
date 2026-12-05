@@ -494,6 +494,41 @@ test('adds', () => expect(add(2, 3)).toBe(5));" > math.test.ts
     [[ "$captured" == *"math.test.ts"* ]]
 }
 
+@test "run_test_loop runs jest on a lone foo.test.mjs instead of NO SUITE COMMAND" {
+    cd "$TEST_TMP/repo"
+    git checkout -q -b feature-mjs-only
+
+    echo "test('mjs', () => {});" > foo.test.mjs
+    git add foo.test.mjs
+    git commit -q -m "add mjs test only"
+
+    local prompt_file="$TEST_TMP/mjs_prompt"
+    export prompt_file
+
+    run_stage() {
+        local stage_name="$1"
+        local prompt="$2"
+        case "$stage_name" in
+            test-iter-*)
+                printf '%s' "$prompt" > "$prompt_file"
+                echo '{"result":"passed","summary":"Tests passed","validation_result":"passed","validation_summary":"OK"}'
+                ;;
+        esac
+    }
+    export -f run_stage
+
+    comment_issue() { :; }
+    export -f comment_issue
+
+    run_test_loop "$TEST_TMP/repo" "feature-mjs-only" "" "typescript"
+
+    local captured jest_line
+    captured=$(< "$prompt_file")
+    jest_line=$(echo "$captured" | grep "npx jest" || true)
+    [[ "$jest_line" == *"foo.test.mjs"* ]]
+    [[ "$captured" != *"NO SUITE COMMAND"* ]]
+}
+
 @test "run_test_loop uses findRelatedTests when only impl files changed" {
     cd "$TEST_TMP/repo"
     git checkout -q -b feature-ts-no-testfiles
@@ -568,6 +603,9 @@ test('adds', () => expect(add(2, 3)).toBe(5));" > math.test.ts
         grep -qF "npx jest --passWithNoTests --changedSince" "$prompt_file"
     expect_ok "a warning naming the git diff failure must be logged" \
         grep -qiE "WARN.*git diff (failed|error)" "$LOG_FILE"
+    # git's own stderr must be on that same single warning line
+    expect_ok "the git diff failed warning must carry git's stderr on one line" \
+        grep -qiE "WARN.*git diff failed.*unknown revision.*--changedSince fallback" "$LOG_FILE"
 }
 
 @test "run_test_loop excludes integration test files from explicit jest list" {
