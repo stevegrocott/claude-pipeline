@@ -4190,6 +4190,48 @@ _assert_prompt_runs_unit_cmd() {
         "is deferred; got: $captured"
 }
 
+@test "#1420: .mjs .cjs .mts .cts sources reach --findRelatedTests; .d.* do not" {
+    unset TEST_UNIT_CMD
+    cd "$TEST_TMP/repo"
+    git checkout -q -b feature-1420-exts main
+
+    local f
+    for f in a.mjs b.cjs c.mts d.cts types.d.ts types.d.mts types.d.cts; do
+        printf 'x\n' > "$f"
+        git add "$f"
+    done
+    git commit -q -m "add module-flavoured sources"
+
+    local prompt_file="$TEST_TMP/exts_prompt"
+    export prompt_file
+
+    run_stage() {
+        case "$1" in
+            test-iter-*)
+                printf '%s' "$2" > "$prompt_file"
+                echo '{"status":"success","output":{"result":"passed","summary":"ok","validation_result":"passed","validation_summary":"ok"}}'
+                ;;
+            *) echo '{"status":"success","output":{"result":"passed","summary":"ok"}}' ;;
+        esac
+    }
+    export -f run_stage
+    comment_issue() { :; }
+    export -f comment_issue
+
+    run_test_loop "$TEST_TMP/repo" "feature-1420-exts" "" "typescript" || true
+
+    local cmd
+    cmd=$(grep -o 'npx jest --passWithNoTests --findRelatedTests[^`]*' \
+        "$prompt_file" | head -1)
+    [[ -n "$cmd" ]] || fail "no findRelatedTests command in prompt"
+    for f in a.mjs b.cjs c.mts d.cts; do
+        [[ "$cmd" == *"$f"* ]] || fail "$f missing from: $cmd"
+    done
+    [[ "$cmd" != *"types.d.ts"* ]] || fail ".d.ts leaked into: $cmd"
+    [[ "$cmd" != *"types.d.mts"* ]] || fail ".d.mts leaked into: $cmd"
+    [[ "$cmd" != *"types.d.cts"* ]] || fail ".d.cts leaked into: $cmd"
+}
+
 @test "#965 AC4: a TypeScript scope WITH TEST_UNIT_CMD still keeps incremental Jest" {
     # The fix must not change loop behaviour for a TS consumer who happens
     # to configure TEST_UNIT_CMD for the non-blocking full-suite check. The
