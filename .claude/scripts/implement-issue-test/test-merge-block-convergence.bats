@@ -1213,18 +1213,19 @@ _set_tasks() {
 # Anchored on the MERGE GATE banner, not on indentation: the block runs from
 # the _bats_ci_deferred declaration up to the banner, minus trailing comment
 # and blank lines. Returns 99 when the block is empty or lacks the elif, the
-# skip log line or the helper call.
+# skip log line or the helper call, or when the MERGE GATE banner is never reached.
 extract_deferred_ci_block() {
 	local file="${1:-$ORCHESTRATOR_SCRIPT}" block
 	block=$(awk '
 		/local _bats_ci_deferred=false/ { grab=1 }
-		grab && /# MERGE GATE/ { exit }
+		grab && /# MERGE GATE/ { reached=1; exit }
 		grab { buf[++n]=$0 }
 		END {
+			if (!reached) exit 1
 			while (n > 0 && buf[n] ~ /^[[:space:]]*(#.*)?$/) n--
 			for (i = 1; i <= n; i++) print buf[i]
 		}
-	' "$file")
+	' "$file") || return 99
 	[[ -n "$block" ]] || return 99
 	grep -Eq '^[[:space:]]*elif[[:space:]]' <<<"$block" || return 99
 	[[ "$block" == *'Skipping deferred BATS CI check'* ]] || return 99
@@ -1296,6 +1297,13 @@ run_deferred_ci_block() {
 	run extract_deferred_ci_block "$f"
 	[ "$status" -eq 99 ]
 	printf 'local _bats_ci_deferred=false\nif x; then\n  :\nfi\n# MERGE GATE\n' > "$f"
+	run extract_deferred_ci_block "$f"
+	[ "$status" -eq 99 ]
+}
+
+@test "extract_deferred_ci_block returns 99 when the MERGE GATE banner is never reached" {
+	local f="$BATS_TEST_TMPDIR/nobanner.sh"
+	printf 'local _bats_ci_deferred=false\nif x; then\n  :\nelif y; then\n  log "Skipping deferred BATS CI check"\nelse\n  _verify_deferred_bats_via_ci\nfi\n' > "$f"
 	run extract_deferred_ci_block "$f"
 	[ "$status" -eq 99 ]
 }
