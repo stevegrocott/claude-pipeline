@@ -12809,7 +12809,7 @@ run_test_loop() {
     local changed_test_detection_unreliable=false
     case "$change_scope" in
         typescript|mixed|ts-frontend)
-            changed_test_pattern='\.test\.[jt]sx?$|\.spec\.[jt]sx?$'
+            changed_test_pattern='\.test\.([cm]?[jt]sx?)$|\.spec\.([cm]?[jt]sx?)$'
             ;;
         bash)
             changed_test_pattern='\.bats$'
