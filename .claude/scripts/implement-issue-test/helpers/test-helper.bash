@@ -862,6 +862,7 @@ load_terminal_status_def() {
 # prepend it to PATH for the command under test and read the count with
 # wc -l "$TEST_TMP/jq-calls".
 install_jq_counting_shim() {
+    : "${TEST_TMP:?install_jq_counting_shim requires TEST_TMP to be set}"
     local real_jq shim_dir
     real_jq=$(command -v jq)
     shim_dir="$TEST_TMP/jq-shim"
@@ -999,4 +1000,3 @@ run_whole_script() {
 
 	PATH="$TEST_TMP/bin:$PATH" run "$@"
 }
-
