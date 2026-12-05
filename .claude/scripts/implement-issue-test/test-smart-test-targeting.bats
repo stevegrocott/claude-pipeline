@@ -655,6 +655,43 @@ test('adds', () => expect(add(2, 3)).toBe(5));" > math.test.ts
         grep -qF "changedSince" "$prompt_file"
 }
 
+@test "run_test_loop runs no Jest when only a .yaml and a .json file changed" {
+    cd "$TEST_TMP/repo"
+    git checkout -q -b feature-ts-yaml-json-only
+
+    # Non-code files only: neither may reach the Jest command or the
+    # CHANGED FILES validation scope.
+    echo "key: value" > settings.yaml
+    echo '{"key":"value"}' > settings.json
+    git add settings.yaml settings.json
+    git commit -q -m "add yaml and json"
+
+    local prompt_file="$TEST_TMP/yaml_json_prompt"
+    export prompt_file
+
+    run_stage() {
+        local stage_name="$1"
+        local prompt="$2"
+        case "$stage_name" in
+            test-iter-*)
+                printf '%s' "$prompt" > "$prompt_file"
+                echo '{"result":"passed","summary":"Tests passed","validation_result":"passed","validation_summary":"Validated"}'
+                ;;
+        esac
+    }
+    export -f run_stage
+
+    comment_issue() { :; }
+    export -f comment_issue
+
+    run_test_loop "$TEST_TMP/repo" "feature-ts-yaml-json-only" "" "typescript"
+
+    expect_ok "test-iter prompt must have been captured" test -f "$prompt_file"
+    expect_not_ok "prompt must not run Jest" grep -qF "npx jest" "$prompt_file"
+    expect_not_ok "prompt must not mention settings.yaml" grep -qF "settings.yaml" "$prompt_file"
+    expect_not_ok "prompt must not mention settings.json" grep -qF "settings.json" "$prompt_file"
+}
+
 @test "run_test_loop handles mixed scope with explicit test files" {
     cd "$TEST_TMP/repo"
     git checkout -q -b feature-mixed-testfiles
