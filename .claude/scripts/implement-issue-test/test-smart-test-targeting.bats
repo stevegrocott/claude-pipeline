@@ -4272,6 +4272,44 @@ _assert_prompt_runs_unit_cmd() {
     [[ "$cmd" != *"types.d.cts"* ]] || fail ".d.cts leaked into: $cmd"
 }
 
+@test "#1423: a path with a space reaches --findRelatedTests escaped" {
+    unset TEST_UNIT_CMD
+    cd "$TEST_TMP/repo"
+    git checkout -q -b feature-1423-space main
+
+    mkdir -p "src dir"
+    printf 'x\n' > "src dir/my file.ts"
+    git add "src dir/my file.ts"
+    git commit -q -m "add source with a space in its path"
+
+    local prompt_file="$TEST_TMP/space_prompt"
+    export prompt_file
+
+    run_stage() {
+        case "$1" in
+            test-iter-*)
+                printf '%s' "$2" > "$prompt_file"
+                echo '{"status":"success","output":{"result":"passed","summary":"ok","validation_result":"passed","validation_summary":"ok"}}'
+                ;;
+            *) echo '{"status":"success","output":{"result":"passed","summary":"ok"}}' ;;
+        esac
+    }
+    export -f run_stage
+    comment_issue() { :; }
+    export -f comment_issue
+
+    run_test_loop "$TEST_TMP/repo" "feature-1423-space" "" "typescript" || true
+
+    local cmd
+    cmd=$(grep -o 'npx jest --passWithNoTests --findRelatedTests[^`]*' \
+        "$prompt_file" | head -1)
+    [[ -n "$cmd" ]] || fail "no findRelatedTests command in prompt"
+    local expected
+    expected="--findRelatedTests $(printf '%q' 'src dir/my file.ts')"
+    [[ "$cmd" == *"$expected"* ]] || fail \
+        "path with a space must be escaped; expected '$expected' in: $cmd"
+}
+
 @test "#965 AC4: a TypeScript scope WITH TEST_UNIT_CMD still keeps incremental Jest" {
     # The fix must not change loop behaviour for a TS consumer who happens
     # to configure TEST_UNIT_CMD for the non-blocking full-suite check. The
