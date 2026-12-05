@@ -9606,6 +9606,17 @@ _terminal_literal_hits() {
 	[[ "$calls" -eq 1 ]] || fail "expected 1 jq call, saw $calls"
 }
 
+@test "#1405: install_jq_counting_shim exits non-zero naming TEST_TMP when it is unset" {
+	local saved_tmp="$TEST_TMP"
+	unset TEST_TMP
+	run install_jq_counting_shim
+	TEST_TMP="$saved_tmp"
+
+	[[ "$status" -ne 0 ]] || fail "expected non-zero status, got $status: $output"
+	[[ "$output" == *TEST_TMP* ]] || fail "message does not name TEST_TMP: $output"
+	[[ "$output" != *jq-shim* ]] || fail "shim path was printed: $output"
+}
+
 @test "#1376: load_terminal_status_def defines the json function after a partial load" {
 	# Array and is_terminal_status already present, json function missing.
 	BATCH_TERMINAL_STATUSES=(completed already_done already_implemented)
