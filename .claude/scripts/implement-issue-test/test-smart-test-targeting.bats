@@ -4070,6 +4070,7 @@ _run_built_e2e_cmd() {
 #
 # Helper: commit $1, run the real run_test_loop at scope $2, and leave the
 # test-stage prompt in $prompt_file so the command under test is observable.
+LOOP_PROMPT_NAME="loop_prompt_965"
 _capture_loop_prompt_for() {
     local changed_file="$1" scope="$2"
     cd "$TEST_TMP/repo" || return 1
@@ -4080,7 +4081,7 @@ _capture_loop_prompt_for() {
     git add "$changed_file"
     git commit -q -m "add $changed_file"
 
-    prompt_file="$TEST_TMP/loop_prompt_965"
+    prompt_file="$TEST_TMP/$LOOP_PROMPT_NAME"
     export prompt_file
 
     run_stage() {
@@ -4172,11 +4173,13 @@ _assert_prompt_runs_unit_cmd() {
 
 @test "#1393 AC2: a config-only diff runs no Jest and logs why" {
     unset TEST_UNIT_CMD
-    rm -f "$TEST_TMP/loop_prompt_965"
+    rm -f "$TEST_TMP/$LOOP_PROMPT_NAME"
     run _capture_loop_prompt_for "docker-compose.yml" "typescript"
 
-    local captured=""
-    [[ -f "$TEST_TMP/loop_prompt_965" ]] && captured=$(< "$TEST_TMP/loop_prompt_965")
+    [[ -f "$TEST_TMP/$LOOP_PROMPT_NAME" ]] || fail \
+        "the helper did not write the capture file $LOOP_PROMPT_NAME; got: $output"
+    local captured
+    captured=$(< "$TEST_TMP/$LOOP_PROMPT_NAME")
     [[ "$captured" != *"npx jest"* ]] || fail \
         "a diff with no Jest-relevant file must not run Jest"
     [[ "$output" == *"skipping Jest"* ]] || fail \
