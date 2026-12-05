@@ -1290,12 +1290,30 @@ run_deferred_ci_block() {
 	[[ "$output" != *'merge_blocked_reason'* ]]
 }
 
-@test "extract_deferred_ci_block returns 99 when the block is empty or incomplete" {
+@test "extract_deferred_ci_block returns 99 when the block has no elif line" {
 	local f="$BATS_TEST_TMPDIR/bad.sh"
-	printf 'nothing here\n' > "$f"
+	printf 'local _bats_ci_deferred=false\nif x; then\n  :\nfi\n# MERGE GATE\n' > "$f"
 	run extract_deferred_ci_block "$f"
 	[ "$status" -eq 99 ]
-	printf 'local _bats_ci_deferred=false\nif x; then\n  :\nfi\n# MERGE GATE\n' > "$f"
+}
+
+@test "extract_deferred_ci_block returns 99 when the block has only a comment-only elif" {
+	local f="$BATS_TEST_TMPDIR/bad.sh"
+	printf 'local _bats_ci_deferred=false\nif x; then\n  :\n# elif y; then\nfi\n# MERGE GATE\n' > "$f"
+	run extract_deferred_ci_block "$f"
+	[ "$status" -eq 99 ]
+}
+
+@test "extract_deferred_ci_block returns 99 when the block has no skip log line" {
+	local f="$BATS_TEST_TMPDIR/bad.sh"
+	printf 'local _bats_ci_deferred=false\nif x; then\n  :\nelif y; then\n  :\nelse\n  _verify_deferred_bats_via_ci\nfi\n# MERGE GATE\n' > "$f"
+	run extract_deferred_ci_block "$f"
+	[ "$status" -eq 99 ]
+}
+
+@test "extract_deferred_ci_block returns 99 when the block has no helper call" {
+	local f="$BATS_TEST_TMPDIR/bad.sh"
+	printf 'local _bats_ci_deferred=false\nif x; then\n  :\nelif y; then\n  log "Skipping deferred BATS CI check"\nfi\n# MERGE GATE\n' > "$f"
 	run extract_deferred_ci_block "$f"
 	[ "$status" -eq 99 ]
 }
