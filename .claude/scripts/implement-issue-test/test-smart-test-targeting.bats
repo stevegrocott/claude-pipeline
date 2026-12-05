@@ -424,7 +424,8 @@ teardown() {
     local func_def
     func_def=$(declare -f run_test_loop)
 
-    [[ "$func_def" == *"--findRelatedTests"* ]]
+    # Pin the command string itself, not just the flag's presence
+    [[ "$func_def" == *'jest_command="npx jest --passWithNoTests --findRelatedTests $related_src"'* ]]
 }
 
 @test "run_test_loop references bats for bash scope" {
@@ -653,6 +654,43 @@ test('adds', () => expect(add(2, 3)).toBe(5));" > math.test.ts
     # No non-integration test or source files exist, so no Jest command
     expect_not_ok "prompt must not carry a changedSince fallback" \
         grep -qF "changedSince" "$prompt_file"
+}
+
+@test "run_test_loop runs no Jest when only a .yaml and a .json file changed" {
+    cd "$TEST_TMP/repo"
+    git checkout -q -b feature-ts-yaml-json-only
+
+    # Non-code files only: neither may reach the Jest command or the
+    # CHANGED FILES validation scope.
+    echo "key: value" > settings.yaml
+    echo '{"key":"value"}' > settings.json
+    git add settings.yaml settings.json
+    git commit -q -m "add yaml and json"
+
+    local prompt_file="$TEST_TMP/yaml_json_prompt"
+    export prompt_file
+
+    run_stage() {
+        local stage_name="$1"
+        local prompt="$2"
+        case "$stage_name" in
+            test-iter-*)
+                printf '%s' "$prompt" > "$prompt_file"
+                echo '{"result":"passed","summary":"Tests passed","validation_result":"passed","validation_summary":"Validated"}'
+                ;;
+        esac
+    }
+    export -f run_stage
+
+    comment_issue() { :; }
+    export -f comment_issue
+
+    run_test_loop "$TEST_TMP/repo" "feature-ts-yaml-json-only" "" "typescript"
+
+    expect_ok "test-iter prompt must have been captured" test -f "$prompt_file"
+    expect_not_ok "prompt must not run Jest" grep -qF "npx jest" "$prompt_file"
+    expect_not_ok "prompt must not mention settings.yaml" grep -qF "settings.yaml" "$prompt_file"
+    expect_not_ok "prompt must not mention settings.json" grep -qF "settings.json" "$prompt_file"
 }
 
 @test "run_test_loop handles mixed scope with explicit test files" {
@@ -4070,6 +4108,7 @@ _run_built_e2e_cmd() {
 #
 # Helper: commit $1, run the real run_test_loop at scope $2, and leave the
 # test-stage prompt in $prompt_file so the command under test is observable.
+LOOP_PROMPT_NAME="loop_prompt_965"
 _capture_loop_prompt_for() {
     local changed_file="$1" scope="$2"
     cd "$TEST_TMP/repo" || return 1
@@ -4080,7 +4119,7 @@ _capture_loop_prompt_for() {
     git add "$changed_file"
     git commit -q -m "add $changed_file"
 
-    prompt_file="$TEST_TMP/loop_prompt_965"
+    prompt_file="$TEST_TMP/$LOOP_PROMPT_NAME"
     export prompt_file
 
     run_stage() {
@@ -4172,11 +4211,13 @@ _assert_prompt_runs_unit_cmd() {
 
 @test "#1393 AC2: a config-only diff runs no Jest and logs why" {
     unset TEST_UNIT_CMD
-    rm -f "$TEST_TMP/loop_prompt_965"
+    rm -f "$TEST_TMP/$LOOP_PROMPT_NAME"
     run _capture_loop_prompt_for "docker-compose.yml" "typescript"
 
-    local captured=""
-    [[ -f "$TEST_TMP/loop_prompt_965" ]] && captured=$(< "$TEST_TMP/loop_prompt_965")
+    [[ -f "$TEST_TMP/$LOOP_PROMPT_NAME" ]] || fail \
+        "the helper did not write the capture file $LOOP_PROMPT_NAME; got: $output"
+    local captured
+    captured=$(< "$TEST_TMP/$LOOP_PROMPT_NAME")
     [[ "$captured" != *"npx jest"* ]] || fail \
         "a diff with no Jest-relevant file must not run Jest"
     [[ "$output" == *"skipping Jest"* ]] || fail \
@@ -4230,6 +4271,78 @@ _assert_prompt_runs_unit_cmd() {
     [[ "$cmd" != *"types.d.ts"* ]] || fail ".d.ts leaked into: $cmd"
     [[ "$cmd" != *"types.d.mts"* ]] || fail ".d.mts leaked into: $cmd"
     [[ "$cmd" != *"types.d.cts"* ]] || fail ".d.cts leaked into: $cmd"
+}
+
+@test "#1423: a .d.ts-only diff runs no Jest" {
+    unset TEST_UNIT_CMD
+    cd "$TEST_TMP/repo"
+    git checkout -q -b feature-1423-dts-only main
+
+    printf 'export type X = string;\n' > types.d.ts
+    git add types.d.ts
+    git commit -q -m "add declaration file only"
+
+    local prompt_file="$TEST_TMP/dts_only_prompt"
+    export prompt_file
+
+    run_stage() {
+        case "$1" in
+            test-iter-*)
+                printf '%s' "$2" > "$prompt_file"
+                echo '{"status":"success","output":{"result":"passed","summary":"ok","validation_result":"passed","validation_summary":"ok"}}'
+                ;;
+            *) echo '{"status":"success","output":{"result":"passed","summary":"ok"}}' ;;
+        esac
+    }
+    export -f run_stage
+    comment_issue() { :; }
+    export -f comment_issue
+
+    run_test_loop "$TEST_TMP/repo" "feature-1423-dts-only" "" "typescript" || true
+
+    [[ -f "$prompt_file" ]] || fail "test-iter prompt was not captured"
+    local captured
+    captured=$(< "$prompt_file")
+    [[ "$captured" != *"npx jest"* ]] || fail \
+        "a .d.ts-only diff must not run Jest; got: $captured"
+}
+
+@test "#1423: a path with a space reaches --findRelatedTests escaped" {
+    unset TEST_UNIT_CMD
+    cd "$TEST_TMP/repo"
+    git checkout -q -b feature-1423-space main
+
+    mkdir -p "src dir"
+    printf 'x\n' > "src dir/my file.ts"
+    git add "src dir/my file.ts"
+    git commit -q -m "add source with a space in its path"
+
+    local prompt_file="$TEST_TMP/space_prompt"
+    export prompt_file
+
+    run_stage() {
+        case "$1" in
+            test-iter-*)
+                printf '%s' "$2" > "$prompt_file"
+                echo '{"status":"success","output":{"result":"passed","summary":"ok","validation_result":"passed","validation_summary":"ok"}}'
+                ;;
+            *) echo '{"status":"success","output":{"result":"passed","summary":"ok"}}' ;;
+        esac
+    }
+    export -f run_stage
+    comment_issue() { :; }
+    export -f comment_issue
+
+    run_test_loop "$TEST_TMP/repo" "feature-1423-space" "" "typescript" || true
+
+    local cmd
+    cmd=$(grep -o 'npx jest --passWithNoTests --findRelatedTests[^`]*' \
+        "$prompt_file" | head -1)
+    [[ -n "$cmd" ]] || fail "no findRelatedTests command in prompt"
+    local expected
+    expected="--findRelatedTests $(printf '%q' 'src dir/my file.ts')"
+    [[ "$cmd" == *"$expected"* ]] || fail \
+        "path with a space must be escaped; expected '$expected' in: $cmd"
 }
 
 @test "#965 AC4: a TypeScript scope WITH TEST_UNIT_CMD still keeps incremental Jest" {
