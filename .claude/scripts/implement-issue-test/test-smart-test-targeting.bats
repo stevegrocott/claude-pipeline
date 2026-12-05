@@ -4352,7 +4352,9 @@ _assert_prompt_runs_unit_cmd() {
     comment_issue() { :; }
     export -f comment_issue
 
-    run_test_loop "$TEST_TMP/repo" "feature-1420-exts" "" "typescript" || true
+    local exit_status=0
+    run_test_loop "$TEST_TMP/repo" "feature-1420-exts" "" "typescript" || exit_status=$?
+    [ "$exit_status" -eq 0 ] || fail "run_test_loop should exit 0, got $exit_status"
 
     local cmd
     cmd=$(grep -o 'npx jest --passWithNoTests --findRelatedTests[^`]*' \
@@ -4391,7 +4393,9 @@ _assert_prompt_runs_unit_cmd() {
     comment_issue() { :; }
     export -f comment_issue
 
-    run_test_loop "$TEST_TMP/repo" "feature-1423-dts-only" "" "typescript" || true
+    local exit_status=0
+    run_test_loop "$TEST_TMP/repo" "feature-1423-dts-only" "" "typescript" || exit_status=$?
+    [ "$exit_status" -eq 0 ] || fail "run_test_loop should exit 0, got $exit_status"
 
     [[ -f "$prompt_file" ]] || fail "test-iter prompt was not captured"
     local captured
@@ -4430,7 +4434,9 @@ _assert_prompt_runs_unit_cmd() {
     comment_issue() { :; }
     export -f comment_issue
 
-    run_test_loop "$TEST_TMP/repo" "feature-1423-space" "" "typescript" || true
+    local exit_status=0
+    run_test_loop "$TEST_TMP/repo" "feature-1423-space" "" "typescript" || exit_status=$?
+    [ "$exit_status" -eq 0 ] || fail "run_test_loop should exit 0, got $exit_status"
 
     local cmd
     cmd=$(grep -o 'npx jest --passWithNoTests --findRelatedTests[^`]*' \
