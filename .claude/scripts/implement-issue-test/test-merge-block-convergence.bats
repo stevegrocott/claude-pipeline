@@ -1236,12 +1236,14 @@ extract_deferred_ci_block() {
 # DEGRADED_STAGES, with the helper and log stubbed. Prints the recorded
 # helper calls and log lines so a test can assert skipped-vs-called.
 run_deferred_ci_block() {
-	local block
+	local block seed
 	block=$(extract_deferred_ci_block "${1:-$ORCHESTRATOR_SCRIPT}") || return 99
+	# %q-escape so a seed containing a single quote cannot break the eval.
+	printf -v seed '%q' "${SEED_CI_REASON-}"
 
 	eval "_ci_block() {
 		local pr_number=42
-		BATS_CI_VERIFY_REASON='${SEED_CI_REASON-}'
+		BATS_CI_VERIFY_REASON=$seed
 		_verify_deferred_bats_via_ci() { echo \"HELPER_CALLED \$*\"; }
 		log() { echo \"LOG \$*\"; }
 		log_warn() { echo \"WARN \$*\"; }
@@ -1265,6 +1267,15 @@ run_deferred_ci_block() {
 	DEGRADED_STAGES=("test:bats_incomplete:deferred")
 	export BLOCK_MERGE_ON_CONVERGENCE_FAILURE=0
 	SEED_CI_REASON="stale reason from an earlier call" run run_deferred_ci_block
+	[ "$status" -eq 0 ]
+	[[ "$output" == *'Skipping deferred BATS CI check'* ]]
+	[[ "$output" == *'REASON=[]'* ]]
+}
+
+@test "merge_pr skip branch handles a single-quoted seed reason" {
+	DEGRADED_STAGES=("test:bats_incomplete:deferred")
+	export BLOCK_MERGE_ON_CONVERGENCE_FAILURE=0
+	SEED_CI_REASON="it's a stale reason" run run_deferred_ci_block
 	[ "$status" -eq 0 ]
 	[[ "$output" == *'Skipping deferred BATS CI check'* ]]
 	[[ "$output" == *'REASON=[]'* ]]
