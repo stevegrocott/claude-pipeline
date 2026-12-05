@@ -443,6 +443,7 @@ _ci_check() {
 	[[ "$BATS_CI_VERIFY_REASON" == *"invalid"* ]]
 	# No polling: zero sleeps and the whole wait cap untouched.
 	[ "$(_slept_total)" -eq 0 ]
+	[ ! -s "$TEST_TMP/sleeps" ]
 	[ "$FAKE_NOW" -eq 1000 ]
 	# The deferred mark stands.
 	[[ " ${DEGRADED_STAGES[*]} " == *" test:bats_incomplete:deferred"* ]]
@@ -570,8 +571,7 @@ _slept_total() { awk '{s += $1} END {print s + 0}' "$TEST_TMP/sleeps"; }
 	_verify_deferred_bats_via_ci 7 abc || true
 	local total
 	total=$(_slept_total)
-	[ "$total" -gt 0 ]
-	[ "$total" -le 10 ]
+	[ "$total" -eq 10 ]
 	[[ "$BATS_CI_VERIFY_REASON" == *"head mismatch: local abc vs PR def"* ]]
 	[[ " ${DEGRADED_STAGES[*]} " == *" test:bats_incomplete:deferred "* ]]
 }
@@ -584,8 +584,7 @@ _slept_total() { awk '{s += $1} END {print s + 0}' "$TEST_TMP/sleeps"; }
 	_verify_deferred_bats_via_ci 7 abc || true
 	local total
 	total=$(_slept_total)
-	[ "$total" -gt 0 ]
-	[ "$total" -le 20 ]
+	[ "$total" -eq 20 ]
 	[[ "$BATS_CI_VERIFY_REASON" == *"head mismatch: local abc vs PR def"* ]]
 	[[ " ${DEGRADED_STAGES[*]} " == *" test:bats_incomplete:deferred "* ]]
 }
@@ -622,24 +621,13 @@ _slept_total() { awk '{s += $1} END {print s + 0}' "$TEST_TMP/sleeps"; }
 # PATTERN VALIDATION, UNREADABLE HEAD, SKIPPED/NEUTRAL (#1372)
 # =============================================================================
 
-@test "invalid BATS_CI_CHECK_PATTERN returns 1 at once naming the pattern, no sleep" {
-	_load_ci_verify_fn
-	export BATS_CI_WAIT_MAX=600 BATS_CI_CHECK_PATTERN='bats[('
-	: > "$TEST_TMP/sleeps"
-	sleep() { echo "$*" >> "$TEST_TMP/sleeps"; }
-	_ci_checks "$(_ci_check 'Bats Suite' completed success)"
-	run _verify_deferred_bats_via_ci 7
-	[ "$status" -eq 1 ]
-	_verify_deferred_bats_via_ci 7 || true
-	[ ! -s "$TEST_TMP/sleeps" ]
-	[[ "$BATS_CI_VERIFY_REASON" == *"bats[("* ]]
-	[[ " ${DEGRADED_STAGES[*]} " == *" test:bats_incomplete:deferred "* ]]
-}
-
 @test "null head_sha with checks present reports PR head unreadable" {
 	_load_ci_verify_fn
+	_fake_clock
 	_ci_checks_at null "$(_ci_check 'Bats Suite (shard 1/4)' completed success)"
 	_verify_deferred_bats_via_ci 7 abc || true
+	[ ! -s "$TEST_TMP/sleeps" ]
+	[ "$FAKE_NOW" -eq 1000 ]
 	[[ "$BATS_CI_VERIFY_REASON" == *"PR head unreadable"* ]]
 	[[ "$BATS_CI_VERIFY_REASON" != *"head mismatch"* ]]
 	[[ " ${DEGRADED_STAGES[*]} " == *" test:bats_incomplete:deferred "* ]]
@@ -647,8 +635,11 @@ _slept_total() { awk '{s += $1} END {print s + 0}' "$TEST_TMP/sleeps"; }
 
 @test "real differing head_sha with checks present still reports head mismatch" {
 	_load_ci_verify_fn
+	_fake_clock
 	_ci_checks_at def "$(_ci_check 'Bats Suite (shard 1/4)' completed success)"
 	_verify_deferred_bats_via_ci 7 abc || true
+	[ ! -s "$TEST_TMP/sleeps" ]
+	[ "$FAKE_NOW" -eq 1000 ]
 	[[ "$BATS_CI_VERIFY_REASON" == *"head mismatch: local abc vs PR def"* ]]
 	[[ "$BATS_CI_VERIFY_REASON" != *"unreadable"* ]]
 }
@@ -669,6 +660,7 @@ _slept_total() { awk '{s += $1} END {print s + 0}' "$TEST_TMP/sleeps"; }
 	local orch="$BATS_TEST_DIRNAME/../implement-issue-orchestrator.sh"
 	local hdr
 	hdr=$(awk '/^# _verify_deferred_bats_via_ci PR/ {g=1} g && /^_verify_deferred_bats_via_ci\(\)/ {exit} g {print}' "$orch")
+	[[ -n "$hdr" ]]
 	[[ "$hdr" == *"skipped and neutral"* ]]
 	[[ "$hdr" == *"failed"* ]]
 }
