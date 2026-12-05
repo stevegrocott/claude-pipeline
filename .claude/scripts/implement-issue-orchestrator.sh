@@ -12896,14 +12896,22 @@ run_test_loop() {
         # the changed source files. A diff with no Jest-relevant source file
         # (config, YAML, .mjs) runs no Jest at all.
         local related_raw related_exit related_src="" related_file
+        local related_err_file related_err=""
+        related_err_file=$(mktemp "${TMPDIR:-/tmp}/related-diff-err.XXXXXX" \
+            2>/dev/null) || related_err_file=/dev/null
         related_raw=$(timeout "$TEST_LOOP_GIT_TIMEOUT" git -C "$loop_dir" \
-            diff "$BASE_BRANCH"...HEAD --name-only 2>/dev/null)
+            diff "$BASE_BRANCH"...HEAD --name-only 2>"$related_err_file")
         related_exit=$?
+        if [[ "$related_err_file" != /dev/null ]]; then
+            related_err=$(tr '\n' ' ' < "$related_err_file")
+            related_err="${related_err% }"
+            rm -f "$related_err_file"
+        fi
         if (( related_exit != 0 )); then
             if (( related_exit == 124 )); then
                 log_warn "test_loop: git diff timed out — using --changedSince fallback"
             else
-                log_warn "test_loop: git diff failed (exit $related_exit) — using --changedSince fallback"
+                log_warn "test_loop: git diff failed (exit $related_exit${related_err:+: $related_err}) — using --changedSince fallback"
             fi
             jest_command="npx jest --passWithNoTests --changedSince=$safe_branch"
         else
