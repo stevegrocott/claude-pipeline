@@ -4442,6 +4442,46 @@ _assert_prompt_runs_unit_cmd() {
         "path with a space must be escaped; expected '$expected' in: $cmd"
 }
 
+@test "#1432: yaml and json beside a .ts source give findRelatedTests on the .ts only" {
+    unset TEST_UNIT_CMD
+    cd "$TEST_TMP/repo"
+    git checkout -q -b feature-1432-mixed main
+
+    printf 'a: 1\n' > settings.yaml
+    printf '{}\n' > settings.json
+    printf 'export const x = 1;\n' > widget.ts
+    git add settings.yaml settings.json widget.ts
+    git commit -q -m "add yaml, json and a ts source"
+
+    local prompt_file="$TEST_TMP/mixed_prompt"
+    export prompt_file
+
+    run_stage() {
+        case "$1" in
+            test-iter-*)
+                printf '%s' "$2" > "$prompt_file"
+                echo '{"status":"success","output":{"result":"passed","summary":"ok","validation_result":"passed","validation_summary":"ok"}}'
+                ;;
+            *) echo '{"status":"success","output":{"result":"passed","summary":"ok"}}' ;;
+        esac
+    }
+    export -f run_stage
+    comment_issue() { :; }
+    export -f comment_issue
+
+    run run_test_loop "$TEST_TMP/repo" "feature-1432-mixed" "" "typescript"
+    [ "$status" -eq 0 ]
+
+    [[ -f "$prompt_file" ]] || fail "test-iter prompt was not captured"
+    local cmd
+    cmd=$(grep -o 'npx jest --passWithNoTests --findRelatedTests[^`]*' \
+        "$prompt_file" | head -1)
+    [[ -n "$cmd" ]] || fail "no findRelatedTests command in prompt"
+    [[ "$cmd" == *"widget.ts"* ]] || fail "widget.ts missing from: $cmd"
+    [[ "$cmd" != *"settings.yaml"* ]] || fail "settings.yaml leaked into: $cmd"
+    [[ "$cmd" != *"settings.json"* ]] || fail "settings.json leaked into: $cmd"
+}
+
 @test "#965 AC4: a TypeScript scope WITH TEST_UNIT_CMD still keeps incremental Jest" {
     # The fix must not change loop behaviour for a TS consumer who happens
     # to configure TEST_UNIT_CMD for the non-blocking full-suite check. The
