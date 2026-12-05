@@ -1209,9 +1209,6 @@ _set_tasks() {
 	(( call_line < else_line ))
 }
 
-# Evaluate the REAL deferred-BATS CI block from merge_pr against the current
-# DEGRADED_STAGES, with the helper and log stubbed. Prints the recorded
-# helper calls and log lines so a test can assert skipped-vs-called.
 # Extract the deferred-BATS CI block from a file (default: the orchestrator).
 # Anchored on the MERGE GATE banner, not on indentation: the block runs from
 # the _bats_ci_deferred declaration up to the banner, minus trailing comment
@@ -1235,6 +1232,9 @@ extract_deferred_ci_block() {
 	printf '%s\n' "$block"
 }
 
+# Evaluate the REAL deferred-BATS CI block from merge_pr against the current
+# DEGRADED_STAGES, with the helper and log stubbed. Prints the recorded
+# helper calls and log lines so a test can assert skipped-vs-called.
 run_deferred_ci_block() {
 	local block
 	block=$(extract_deferred_ci_block "${1:-$ORCHESTRATOR_SCRIPT}") || return 99
