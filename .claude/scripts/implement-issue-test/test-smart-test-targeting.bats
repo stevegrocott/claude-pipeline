@@ -733,6 +733,57 @@ test('adds', () => expect(add(2, 3)).toBe(5));" > math.test.ts
     expect_not_ok "prompt must not run Jest" grep -qF "npx jest" "$prompt_file"
     expect_not_ok "prompt must not mention settings.yaml" grep -qF "settings.yaml" "$prompt_file"
     expect_not_ok "prompt must not mention settings.json" grep -qF "settings.json" "$prompt_file"
+    expect_ok "prompt must be the no-suite STEP 1" \
+        grep -qF "STEP 1 — TEST EXECUTION: NO SUITE COMMAND" "$prompt_file"
+    expect_ok "prompt must give the Jest-skip reason" \
+        grep -qF "so Jest is skipped" "$prompt_file"
+}
+
+@test "run_test_loop names only the .ts source when a .yaml, .json and .ts changed" {
+    cd "$TEST_TMP/repo"
+    git checkout -q -b feature-ts-yaml-json-plus-ts
+
+    echo "key: value" > settings.yaml
+    echo '{"key":"value"}' > settings.json
+    echo "export const sub = (a, b) => a - b;" > sub.ts
+    git add settings.yaml settings.json sub.ts
+    git commit -q -m "add yaml, json and ts"
+
+    local prompt_file="$TEST_TMP/yaml_json_ts_prompt"
+    export prompt_file
+
+    run_stage() {
+        local stage_name="$1"
+        local prompt="$2"
+        case "$stage_name" in
+            test-iter-*)
+                printf '%s' "$prompt" > "$prompt_file"
+                echo '{"result":"passed","summary":"Tests passed","validation_result":"passed","validation_summary":"Validated"}'
+                ;;
+        esac
+    }
+    export -f run_stage
+
+    comment_issue() { :; }
+    export -f comment_issue
+
+    run_test_loop "$TEST_TMP/repo" "feature-ts-yaml-json-plus-ts" "" "typescript"
+
+    expect_ok "test-iter prompt must have been captured" test -f "$prompt_file"
+    local step1_cmd
+    step1_cmd=$(grep -A2 "^STEP 1 — TEST EXECUTION" "$prompt_file" | sed -n '3p')
+    [[ "$step1_cmd" == *"npx jest --passWithNoTests --findRelatedTests"* ]] || {
+        echo "unexpected STEP 1 command: $step1_cmd" >&2
+        return 1
+    }
+    [[ "$step1_cmd" == *"sub.ts"* ]] || {
+        echo "sub.ts missing from STEP 1 command: $step1_cmd" >&2
+        return 1
+    }
+    [[ "$step1_cmd" != *"settings.yaml"* && "$step1_cmd" != *"settings.json"* ]] || {
+        echo "settings file leaked into STEP 1 command: $step1_cmd" >&2
+        return 1
+    }
 }
 
 @test "run_test_loop handles mixed scope with explicit test files" {
@@ -4347,6 +4398,10 @@ _assert_prompt_runs_unit_cmd() {
     captured=$(< "$prompt_file")
     [[ "$captured" != *"npx jest"* ]] || fail \
         "a .d.ts-only diff must not run Jest; got: $captured"
+    [[ "$captured" == *"STEP 1 — TEST EXECUTION: NO SUITE COMMAND"* ]] || fail \
+        "a .d.ts-only diff must get the no-suite STEP 1; got: $captured"
+    [[ "$captured" == *"so Jest is skipped"* ]] || fail \
+        "the prompt must give the Jest-skip reason; got: $captured"
 }
 
 @test "#1423: a path with a space reaches --findRelatedTests escaped" {
