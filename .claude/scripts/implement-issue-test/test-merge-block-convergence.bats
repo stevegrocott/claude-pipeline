@@ -1303,14 +1303,14 @@ run_deferred_ci_block() {
 
 @test "extract_deferred_ci_block returns 99 when the block has no elif line" {
 	local f="$BATS_TEST_TMPDIR/bad.sh"
-	printf 'local _bats_ci_deferred=false\nif x; then\n  :\nfi\n# MERGE GATE\n' > "$f"
+	printf 'local _bats_ci_deferred=false\nif x; then\n  log "Skipping deferred BATS CI check"\nelse\n  _verify_deferred_bats_via_ci\nfi\n# MERGE GATE\n' > "$f"
 	run extract_deferred_ci_block "$f"
 	[ "$status" -eq 99 ]
 }
 
 @test "extract_deferred_ci_block returns 99 when the block has only a comment-only elif" {
 	local f="$BATS_TEST_TMPDIR/bad.sh"
-	printf 'local _bats_ci_deferred=false\nif x; then\n  :\n# elif y; then\nfi\n# MERGE GATE\n' > "$f"
+	printf 'local _bats_ci_deferred=false\nif x; then\n  log "Skipping deferred BATS CI check"\n# elif y; then\nelse\n  _verify_deferred_bats_via_ci\nfi\n# MERGE GATE\n' > "$f"
 	run extract_deferred_ci_block "$f"
 	[ "$status" -eq 99 ]
 }
