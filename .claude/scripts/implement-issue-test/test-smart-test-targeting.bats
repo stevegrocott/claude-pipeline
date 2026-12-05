@@ -603,6 +603,9 @@ test('adds', () => expect(add(2, 3)).toBe(5));" > math.test.ts
         grep -qF "npx jest --passWithNoTests --changedSince" "$prompt_file"
     expect_ok "a warning naming the git diff failure must be logged" \
         grep -qiE "WARN.*git diff (failed|error)" "$LOG_FILE"
+    # git's own stderr must be on that same single warning line
+    expect_ok "the git diff failed warning must carry git's stderr on one line" \
+        grep -qiE "WARN.*git diff failed.*unknown revision.*--changedSince fallback" "$LOG_FILE"
 }
 
 @test "run_test_loop excludes integration test files from explicit jest list" {
