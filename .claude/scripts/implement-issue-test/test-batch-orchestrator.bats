@@ -9404,7 +9404,7 @@ _extract_summary_filter() {
 		{a: 1}
 	EOF
 	BATCH_ORCHESTRATOR_SCRIPT="$fake" run _extract_summary_filter
-	[ "$status" -ne 0 ]
+	[ "$status" -eq 1 ]
 	[[ "$output" == *"terminator"* ]] || fail "no terminator message: $output"
 	[[ "$output" != *"opener"* ]] || fail "unexpected opener message: $output"
 }
