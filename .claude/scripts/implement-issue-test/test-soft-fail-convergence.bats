@@ -688,6 +688,7 @@ _install_failing_then_passing_run_stage_capture_prompt() {
 	[[ "${DEGRADED_STAGES[*]:-}" != *bats_incomplete* ]]
 	grep -q "deferring the suite" "$LOG_FILE"
 	grep -qF "NO SUITE COMMAND" "$PROMPT_CAPTURE_FILE"
+	grep -qF "(the BATS suite is deferred)" "$PROMPT_CAPTURE_FILE"
 	grep -qF "Set bats_result to 'skipped'" "$PROMPT_CAPTURE_FILE"
 	grep -qF "STEP 2 — TEST VALIDATION" "$PROMPT_CAPTURE_FILE"
 	expect_not_ok "deferred prompt must not name the root suite runner" \
