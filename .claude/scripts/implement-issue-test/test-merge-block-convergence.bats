@@ -1212,8 +1212,8 @@ _set_tasks() {
 # Extract the deferred-BATS CI block from a file (default: the orchestrator).
 # Anchored on the MERGE GATE banner, not on indentation: the block runs from
 # the _bats_ci_deferred declaration up to the banner, minus trailing comment
-# and blank lines. Returns 99 when the block is empty or lacks the elif, the
-# skip log line or the helper call, or when the MERGE GATE banner is never reached.
+# and blank lines. Returns 99 when the block lacks the elif (which also covers an
+# empty block), the skip log line or the helper call, or when the MERGE GATE banner is never reached.
 extract_deferred_ci_block() {
 	local file="${1:-$ORCHESTRATOR_SCRIPT}" block
 	block=$(awk '
@@ -1226,7 +1226,6 @@ extract_deferred_ci_block() {
 			for (i = 1; i <= n; i++) print buf[i]
 		}
 	' "$file") || return 99
-	[[ -n "$block" ]] || return 99
 	grep -Eq '^[[:space:]]*elif[[:space:]]' <<<"$block" || return 99
 	[[ "$block" == *'Skipping deferred BATS CI check'* ]] || return 99
 	[[ "$block" == *'_verify_deferred_bats_via_ci'* ]] || return 99
