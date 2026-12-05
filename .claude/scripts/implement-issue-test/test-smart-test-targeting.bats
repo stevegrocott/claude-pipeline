@@ -599,8 +599,12 @@ test('adds', () => expect(add(2, 3)).toBe(5));" > math.test.ts
     # Exit status is not under test here; the prompt and log are.
     run_test_loop "$TEST_TMP/repo" "feature-ts-bad-base" "" "typescript" || true
 
-    expect_ok "prompt must run Jest with the --changedSince fallback" \
-        grep -qF "npx jest --passWithNoTests --changedSince" "$prompt_file"
+    local step1_cmd
+    step1_cmd=$(grep -A2 "^STEP 1 — TEST EXECUTION" "$prompt_file" | sed -n '3p')
+    [[ "$step1_cmd" == "cd $TEST_TMP/repo && npx jest --passWithNoTests --changedSince=no-such-ref-1420" ]] || {
+        echo "unexpected STEP 1 command: $step1_cmd" >&2
+        return 1
+    }
     expect_ok "a warning naming the git diff failure must be logged" \
         grep -qiE "WARN.*git diff (failed|error)" "$LOG_FILE"
     # git's own stderr must be on that same single warning line
