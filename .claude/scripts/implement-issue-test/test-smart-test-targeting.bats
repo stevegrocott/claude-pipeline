@@ -530,6 +530,45 @@ test('adds', () => expect(add(2, 3)).toBe(5));" > math.test.ts
     [[ "$captured" != *"changedSince"* ]]
 }
 
+@test "run_test_loop falls back to --changedSince and warns when BASE_BRANCH is unresolvable" {
+    cd "$TEST_TMP/repo"
+    git checkout -q -b feature-ts-bad-base
+
+    echo "export const mul = (a, b) => a * b;" > mul.ts
+    git add mul.ts
+    git commit -q -m "add ts"
+
+    # A ref that does not exist makes `git diff <ref>...HEAD` fail (not time
+    # out), so the changed-file list is unknown rather than empty.
+    export BASE_BRANCH="no-such-ref-1420"
+
+    local prompt_file="$TEST_TMP/bad_base_prompt"
+    export prompt_file
+
+    run_stage() {
+        local stage_name="$1"
+        local prompt="$2"
+        case "$stage_name" in
+            test-iter-*)
+                printf '%s' "$prompt" > "$prompt_file"
+                echo '{"result":"passed","summary":"Tests passed","validation_result":"passed","validation_summary":"Validated"}'
+                ;;
+        esac
+    }
+    export -f run_stage
+
+    comment_issue() { :; }
+    export -f comment_issue
+
+    # Exit status is not under test here; the prompt and log are.
+    run_test_loop "$TEST_TMP/repo" "feature-ts-bad-base" "" "typescript" || true
+
+    expect_ok "prompt must run Jest with the --changedSince fallback" \
+        grep -qF "npx jest --passWithNoTests --changedSince" "$prompt_file"
+    expect_ok "a warning naming the git diff failure must be logged" \
+        grep -qiE "WARN.*git diff (failed|error)" "$LOG_FILE"
+}
+
 @test "run_test_loop excludes integration test files from explicit jest list" {
     cd "$TEST_TMP/repo"
     git checkout -q -b feature-ts-integration
@@ -4134,7 +4173,7 @@ _assert_prompt_runs_unit_cmd() {
 @test "#1393 AC2: a config-only diff runs no Jest and logs why" {
     unset TEST_UNIT_CMD
     rm -f "$TEST_TMP/loop_prompt_965"
-    run _capture_loop_prompt_for "config/env-manifest.mjs" "typescript"
+    run _capture_loop_prompt_for "docker-compose.yml" "typescript"
 
     local captured=""
     [[ -f "$TEST_TMP/loop_prompt_965" ]] && captured=$(< "$TEST_TMP/loop_prompt_965")
@@ -4142,6 +4181,55 @@ _assert_prompt_runs_unit_cmd() {
         "a diff with no Jest-relevant file must not run Jest"
     [[ "$output" == *"skipping Jest"* ]] || fail \
         "the loop must log why Jest was skipped; got: $output"
+    [[ "$captured" == *"NO SUITE COMMAND"* ]] || fail \
+        "the test-iter prompt must be the no-suite prompt; got: $captured"
+    [[ "$captured" == *"so Jest is skipped"* ]] || fail \
+        "the prompt must give the Jest-skip reason; got: $captured"
+    [[ "$captured" != *"BATS suite is deferred"* ]] || fail \
+        "a typescript-scope config diff must not claim the BATS suite" \
+        "is deferred; got: $captured"
+}
+
+@test "#1420: .mjs .cjs .mts .cts sources reach --findRelatedTests; .d.* do not" {
+    unset TEST_UNIT_CMD
+    cd "$TEST_TMP/repo"
+    git checkout -q -b feature-1420-exts main
+
+    local f
+    for f in a.mjs b.cjs c.mts d.cts types.d.ts types.d.mts types.d.cts; do
+        printf 'x\n' > "$f"
+        git add "$f"
+    done
+    git commit -q -m "add module-flavoured sources"
+
+    local prompt_file="$TEST_TMP/exts_prompt"
+    export prompt_file
+
+    run_stage() {
+        case "$1" in
+            test-iter-*)
+                printf '%s' "$2" > "$prompt_file"
+                echo '{"status":"success","output":{"result":"passed","summary":"ok","validation_result":"passed","validation_summary":"ok"}}'
+                ;;
+            *) echo '{"status":"success","output":{"result":"passed","summary":"ok"}}' ;;
+        esac
+    }
+    export -f run_stage
+    comment_issue() { :; }
+    export -f comment_issue
+
+    run_test_loop "$TEST_TMP/repo" "feature-1420-exts" "" "typescript" || true
+
+    local cmd
+    cmd=$(grep -o 'npx jest --passWithNoTests --findRelatedTests[^`]*' \
+        "$prompt_file" | head -1)
+    [[ -n "$cmd" ]] || fail "no findRelatedTests command in prompt"
+    for f in a.mjs b.cjs c.mts d.cts; do
+        [[ "$cmd" == *"$f"* ]] || fail "$f missing from: $cmd"
+    done
+    [[ "$cmd" != *"types.d.ts"* ]] || fail ".d.ts leaked into: $cmd"
+    [[ "$cmd" != *"types.d.mts"* ]] || fail ".d.mts leaked into: $cmd"
+    [[ "$cmd" != *"types.d.cts"* ]] || fail ".d.cts leaked into: $cmd"
 }
 
 @test "#965 AC4: a TypeScript scope WITH TEST_UNIT_CMD still keeps incremental Jest" {

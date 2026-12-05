@@ -12899,15 +12899,19 @@ run_test_loop() {
         related_raw=$(timeout "$TEST_LOOP_GIT_TIMEOUT" git -C "$loop_dir" \
             diff "$BASE_BRANCH"...HEAD --name-only 2>/dev/null)
         related_exit=$?
-        if (( related_exit == 124 )); then
-            log_warn "test_loop: git diff timed out — using --changedSince fallback"
+        if (( related_exit != 0 )); then
+            if (( related_exit == 124 )); then
+                log_warn "test_loop: git diff timed out — using --changedSince fallback"
+            else
+                log_warn "test_loop: git diff failed (exit $related_exit) — using --changedSince fallback"
+            fi
             jest_command="npx jest --passWithNoTests --changedSince=$safe_branch"
         else
             while IFS= read -r related_file; do
                 [[ -z "$related_file" ]] && continue
-                [[ "$related_file" =~ \.(ts|tsx|js|jsx)$ ]] || continue
-                [[ "$related_file" =~ \.d\.ts$ ]] && continue
-                [[ "$related_file" =~ \.(test|spec)\.[jt]sx?$ ]] && continue
+                [[ "$related_file" =~ \.(ts|tsx|js|jsx|mjs|cjs|mts|cts)$ ]] || continue
+                [[ "$related_file" =~ \.d\.(ts|mts|cts)$ ]] && continue
+                [[ "$related_file" =~ \.(test|spec)\.([jt]sx?|[mc][jt]s)$ ]] && continue
                 related_src="${related_src:+$related_src }$(printf '%q' "$related_file")"
             done <<< "$related_raw"
             if [[ -n "$related_src" ]]; then
@@ -13276,8 +13280,12 @@ $test_command
 Report pass/fail with test counts and failure details.
 If tests fail, set validation_result to 'skipped' (no point validating failing tests)."
         if [[ -z "$test_command" ]]; then
+            local no_suite_reason="no Jest-relevant source or test file changed, so Jest is skipped"
+            if [[ "$BATS_SUITE_DEFERRED" == true ]]; then
+                no_suite_reason="the BATS suite is deferred"
+            fi
             step1_section="STEP 1 — TEST EXECUTION: NO SUITE COMMAND
-There is no suite command to run for this iteration (the BATS suite is deferred).
+There is no suite command to run for this iteration (${no_suite_reason}).
 Do NOT run any test command. Set result to 'passed' and summarize that no suite
 was run, then continue to the remaining steps."
         fi
