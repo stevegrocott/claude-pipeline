@@ -4134,7 +4134,7 @@ _assert_prompt_runs_unit_cmd() {
 @test "#1393 AC2: a config-only diff runs no Jest and logs why" {
     unset TEST_UNIT_CMD
     rm -f "$TEST_TMP/loop_prompt_965"
-    run _capture_loop_prompt_for "config/env-manifest.mjs" "typescript"
+    run _capture_loop_prompt_for "docker-compose.yml" "typescript"
 
     local captured=""
     [[ -f "$TEST_TMP/loop_prompt_965" ]] && captured=$(< "$TEST_TMP/loop_prompt_965")
