@@ -424,7 +424,8 @@ teardown() {
     local func_def
     func_def=$(declare -f run_test_loop)
 
-    [[ "$func_def" == *"--findRelatedTests"* ]]
+    # Pin the command string itself, not just the flag's presence
+    [[ "$func_def" == *'jest_command="npx jest --passWithNoTests --findRelatedTests $related_src"'* ]]
 }
 
 @test "run_test_loop references bats for bash scope" {
