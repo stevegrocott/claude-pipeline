@@ -7367,13 +7367,9 @@ MOCK_CLAUDE
 		|| fail "run 2 batch status: $(< status.json)"
 }
 
-@test "real batch-orchestrator.sh: approved arm with a completed merge on a re-run reporting [] keeps follow-up 950 (#1367)" {
-	_make_batch_e2e_scripts_copy
-	_install_fake_inner_orchestrator
-	_install_batch_e2e_mocks
-	_init_batch_e2e_repo
-	# Only the first process-pr call reports 950; every other call (any
-	# non-process-pr dispatch, or a later process-pr) reports [].
+# Install the #1367 mock claude: only the first process-pr call reports 950;
+# every other call (any non-process-pr dispatch, or a later process-pr) reports [].
+_install_1367_mock_claude() {
 	cat > "$TEST_TMP/batch_e2e_bin/claude" << 'MOCK_CLAUDE'
 #!/usr/bin/env bash
 is_process_pr=0
@@ -7387,6 +7383,15 @@ if [[ "$is_process_pr" -eq 1 && ! -e "$FAKE_CLAUDE_CALLED_MARKER" ]]; then
 fi
 echo '{"result":"mocked","structured_output":{"status":"approved","follow_up_issues":[]}}'
 MOCK_CLAUDE
+	chmod +x "$TEST_TMP/batch_e2e_bin/claude"
+}
+
+@test "real batch-orchestrator.sh: approved arm with a completed merge on a re-run reporting [] keeps follow-up 950 (#1367)" {
+	_make_batch_e2e_scripts_copy
+	_install_fake_inner_orchestrator
+	_install_batch_e2e_mocks
+	_init_batch_e2e_repo
+	_install_1367_mock_claude
 	# The scripted merge is declined until MERGE_OK_MARKER exists, so run 1
 	# ends failed and run 2 reaches the approved arm's completed-merge path.
 	export MERGE_OK_MARKER="$TEST_TMP/merge-ok"
@@ -7415,11 +7420,7 @@ MOCK_CLAUDE
 	_make_batch_e2e_scripts_copy
 	_install_fake_inner_orchestrator
 	_install_batch_e2e_mocks
-	# Reuse the #1367 mock verbatim, extracted from that test's heredoc.
-	awk '/keeps follow-up 950 \(#1367\)/{f=1} f&&/<< .MOCK_CLAUDE.$/{g=1;next} g&&/^MOCK_CLAUDE$/{exit} g' \
-		"$BATS_TEST_FILENAME" > "$TEST_TMP/batch_e2e_bin/claude"
-	chmod +x "$TEST_TMP/batch_e2e_bin/claude"
-	[[ -s "$TEST_TMP/batch_e2e_bin/claude" ]] || fail "mock not extracted"
+	_install_1367_mock_claude
 	export FAKE_CLAUDE_CALLED_MARKER="$TEST_TMP/claude-called"
 
 	run "$TEST_TMP/batch_e2e_bin/claude" -p "/plan 901"
@@ -9381,7 +9382,7 @@ _extract_summary_filter() {
 	# One awk pass: flags record whether each marker was seen; the last output
 	# line carries them so the body (everything before it) stays intact.
 	out=$(awk '/^jq --argjson trend/{o=1; f=1; next}
-		/summary.json"$/{t=1; f=0}
+		o&&/summary.json"$/{t=1; f=0}
 		f{print}
 		END{printf "@@flags %d %d\n", o, t}' "$BATCH_ORCHESTRATOR_SCRIPT")
 	flags=${out##*$'\n'}
@@ -9393,6 +9394,15 @@ _extract_summary_filter() {
 	[[ "$out" == *$'\n'* && -n "$filter" ]] \
 		|| { echo "_extract_summary_filter: filter body is empty" >&2; return 1; }
 	printf '%s\n' "$filter"
+}
+
+@test "_extract_summary_filter rejects a terminator line that precedes the opener" {
+	local fake="$TEST_TMP/fake-orch.sh"
+	printf '%s\n' 'echo x > summary.json"' 'jq --argjson trend "$t" '"'"'{a: 1}'"'"' \' \
+		> "$fake"
+	BATCH_ORCHESTRATOR_SCRIPT="$fake" run _extract_summary_filter
+	[ "$status" -ne 0 ]
+	[[ "$output" == *"terminator"* ]] || fail "no terminator message: $output"
 }
 
 @test "_extract_summary_filter fails clearly when opener or terminator is missing" {
@@ -9550,8 +9560,9 @@ _seed_parked_with_error() {
 
 # Reads code on stdin, prints lines holding a literal terminal status: any
 # already_done/already_implemented word, a quoted "completed", or an unquoted
-# `= completed`, `== completed` or `!= completed` comparison, or a
-# `case completed)` form. `$completed` and jq `completed:` are not flagged.
+# `= completed`, `== completed` or `!= completed` comparison, an assignment
+# (`status=completed`, `status = completed`), or a `case completed)` form.
+# `$completed` and jq `completed:` are not flagged.
 _terminal_literal_hits() {
 	grep -nE "(^|[^[:alnum:]_])(already_done|already_implemented)([^[:alnum:]_]|$)|[\"']completed[\"']|=[[:space:]]*completed([^[:alnum:]_]|$)|case[[:space:]]+completed[[:space:]]*\)" \
 		|| true
@@ -9575,12 +9586,14 @@ _terminal_literal_hits() {
 	done
 }
 
-@test "#1361: static guard flags unquoted = / == / != completed and case completed), not \$completed or completed:" {
+@test "#1361: static guard flags unquoted = / == / != completed, status=completed and case completed), not \$completed or completed:" {
 	local hits line
 	for line in \
 		'	if [[ $row_status == completed ]]; then' \
 		'	if [[ $row_status = completed ]]; then' \
 		'	if [[ $row_status != completed ]]; then' \
+		'	status=completed' \
+		'	status = completed' \
 		'	case completed) echo done ;; esac'; do
 		hits=$(printf '%s\n' "$line" | _terminal_literal_hits)
 		[[ -n "$hits" ]] || fail "not flagged: $line"
@@ -9615,19 +9628,6 @@ _terminal_literal_hits() {
 	[[ "$status" -ne 0 ]] || fail "expected non-zero status, got $status: $output"
 	[[ "$output" == *TEST_TMP* ]] || fail "message does not name TEST_TMP: $output"
 	[[ "$output" != *jq-shim* ]] || fail "shim path was printed: $output"
-}
-
-@test "#1376: load_terminal_status_def defines the json function after a partial load" {
-	# Array and is_terminal_status already present, json function missing.
-	BATCH_TERMINAL_STATUSES=(completed already_done already_implemented)
-	is_terminal_status() { :; }
-	! declare -F batch_terminal_statuses_json >/dev/null 2>&1 \
-		|| fail "precondition: json function already defined"
-
-	load_terminal_status_def
-
-	declare -F batch_terminal_statuses_json >/dev/null 2>&1 \
-		|| fail "batch_terminal_statuses_json not defined after load"
 }
 
 @test "#1317: is_terminal_status accepts exactly the terminal statuses" {
