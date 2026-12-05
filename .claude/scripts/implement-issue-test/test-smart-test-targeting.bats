@@ -4181,6 +4181,13 @@ _assert_prompt_runs_unit_cmd() {
         "a diff with no Jest-relevant file must not run Jest"
     [[ "$output" == *"skipping Jest"* ]] || fail \
         "the loop must log why Jest was skipped; got: $output"
+    [[ "$captured" == *"NO SUITE COMMAND"* ]] || fail \
+        "the test-iter prompt must be the no-suite prompt; got: $captured"
+    [[ "$captured" == *"so Jest is skipped"* ]] || fail \
+        "the prompt must give the Jest-skip reason; got: $captured"
+    [[ "$captured" != *"BATS suite is deferred"* ]] || fail \
+        "a typescript-scope config diff must not claim the BATS suite" \
+        "is deferred; got: $captured"
 }
 
 @test "#965 AC4: a TypeScript scope WITH TEST_UNIT_CMD still keeps incremental Jest" {
