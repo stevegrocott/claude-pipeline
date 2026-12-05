@@ -530,6 +530,45 @@ test('adds', () => expect(add(2, 3)).toBe(5));" > math.test.ts
     [[ "$captured" != *"changedSince"* ]]
 }
 
+@test "run_test_loop falls back to --changedSince and warns when BASE_BRANCH is unresolvable" {
+    cd "$TEST_TMP/repo"
+    git checkout -q -b feature-ts-bad-base
+
+    echo "export const mul = (a, b) => a * b;" > mul.ts
+    git add mul.ts
+    git commit -q -m "add ts"
+
+    # A ref that does not exist makes `git diff <ref>...HEAD` fail (not time
+    # out), so the changed-file list is unknown rather than empty.
+    export BASE_BRANCH="no-such-ref-1420"
+
+    local prompt_file="$TEST_TMP/bad_base_prompt"
+    export prompt_file
+
+    run_stage() {
+        local stage_name="$1"
+        local prompt="$2"
+        case "$stage_name" in
+            test-iter-*)
+                printf '%s' "$prompt" > "$prompt_file"
+                echo '{"result":"passed","summary":"Tests passed","validation_result":"passed","validation_summary":"Validated"}'
+                ;;
+        esac
+    }
+    export -f run_stage
+
+    comment_issue() { :; }
+    export -f comment_issue
+
+    # Exit status is not under test here; the prompt and log are.
+    run_test_loop "$TEST_TMP/repo" "feature-ts-bad-base" "" "typescript" || true
+
+    expect_ok "prompt must run Jest with the --changedSince fallback" \
+        grep -qF "npx jest --passWithNoTests --changedSince" "$prompt_file"
+    expect_ok "a warning naming the git diff failure must be logged" \
+        grep -qiE "WARN.*git diff (failed|error)" "$LOG_FILE"
+}
+
 @test "run_test_loop excludes integration test files from explicit jest list" {
     cd "$TEST_TMP/repo"
     git checkout -q -b feature-ts-integration
