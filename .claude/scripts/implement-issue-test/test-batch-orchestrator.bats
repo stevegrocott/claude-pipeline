@@ -9398,11 +9398,15 @@ _extract_summary_filter() {
 
 @test "_extract_summary_filter rejects a terminator line that precedes the opener" {
 	local fake="$TEST_TMP/fake-orch.sh"
-	printf '%s\n' 'echo x > summary.json"' 'jq --argjson trend "$t" '"'"'{a: 1}'"'"' \' \
-		> "$fake"
+	cat > "$fake" <<-'EOF'
+		echo x > summary.json"
+		jq --argjson trend "$t" \
+		{a: 1}
+	EOF
 	BATCH_ORCHESTRATOR_SCRIPT="$fake" run _extract_summary_filter
 	[ "$status" -ne 0 ]
 	[[ "$output" == *"terminator"* ]] || fail "no terminator message: $output"
+	[[ "$output" != *"opener"* ]] || fail "unexpected opener message: $output"
 }
 
 @test "_extract_summary_filter fails clearly when opener or terminator is missing" {
