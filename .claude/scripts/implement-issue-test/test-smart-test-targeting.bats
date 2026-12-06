@@ -83,6 +83,30 @@ teardown() {
     [ "$scope" = "typescript" ]
 }
 
+@test "#1448: detect_change_scope returns 'typescript' for a lone server.mts" {
+    cd "$TEST_TMP/repo"
+    git checkout -q -b feature-1448-mts
+    echo "export const x = 1;" > server.mts
+    git add server.mts
+    git commit -q -m "add mts"
+
+    local scope
+    scope=$(detect_change_scope "." "main")
+    [ "$scope" = "typescript" ]
+}
+
+@test "#1448: detect_change_scope returns 'typescript' for a lone a.test.cts" {
+    cd "$TEST_TMP/repo"
+    git checkout -q -b feature-1448-test-cts
+    echo "test('x', () => {});" > a.test.cts
+    git add a.test.cts
+    git commit -q -m "add test cts"
+
+    local scope
+    scope=$(detect_change_scope "." "main")
+    [ "$scope" = "typescript" ]
+}
+
 @test "detect_change_scope returns 'bash' for .sh files only" {
     cd "$TEST_TMP/repo"
     git checkout -q -b feature-sh
@@ -3334,6 +3358,43 @@ _assert_e2e_verify_runs_for_scope() {
 
     # Check log for Playwright exclusion message
     grep -q "Playwright specs detected" "$LOG_FILE"
+}
+
+@test "#1448: a lone e2e/login.spec.mts is logged as a Playwright spec and gets no Jest line" {
+    unset TEST_UNIT_CMD
+    cd "$TEST_TMP/repo"
+    git checkout -q -b feature-1448-spec-mts
+
+    mkdir -p e2e
+    echo "import { test } from '@playwright/test';" > e2e/login.spec.mts
+    git add e2e/login.spec.mts
+    git commit -q -m "add mts playwright spec"
+
+    local prompt_file="$TEST_TMP/spec_mts_prompt"
+    export prompt_file
+    run_stage() {
+        case "$1" in
+            test-iter-*)
+                printf '%s' "$2" > "$prompt_file"
+                echo '{"status":"success","output":{"result":"passed","summary":"ok","validation_result":"passed","validation_summary":"ok"}}'
+                ;;
+            *) echo '{"status":"success","output":{"result":"passed","summary":"ok"}}' ;;
+        esac
+    }
+    export -f run_stage
+    comment_issue() { :; }
+    export -f comment_issue
+
+    local exit_status=0
+    run_test_loop "$TEST_TMP/repo" "feature-1448-spec-mts" "" "typescript" || exit_status=$?
+    [ "$exit_status" -eq 0 ] || fail "run_test_loop should exit 0, got $exit_status"
+
+    grep -q "Playwright specs detected (excluded from Jest): e2e/login.spec.mts" "$LOG_FILE" \
+        || fail "spec not logged as Playwright; log: $(cat "$LOG_FILE")"
+    if [[ -f "$prompt_file" ]]; then
+        ! grep -q "login.spec.mts" <(grep "npx jest" "$prompt_file" || true) \
+            || fail "login.spec.mts leaked into a Jest line"
+    fi
 }
 
 # =============================================================================
