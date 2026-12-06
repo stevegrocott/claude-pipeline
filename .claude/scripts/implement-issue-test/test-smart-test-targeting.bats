@@ -47,6 +47,30 @@ teardown() {
     teardown_test_env
 }
 
+# _step1_command <prompt_file>
+# Prints the command line under "STEP 1 — TEST EXECUTION" / "Run the following
+# command:" and returns 0. Prints nothing and returns 1 for a missing header, the
+# NO SUITE COMMAND variant, a missing "Run" line, an empty command line, or an
+# empty/unreadable file. Builtins only; not a test.
+_step1_command() {
+    local file="$1" line state=0
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        case "$state" in
+            0) [[ "$line" == "STEP 1 — TEST EXECUTION" ]] && state=1 ;;
+            1)
+                [[ "$line" == "Run the following command:" ]] || return 1
+                state=2
+                ;;
+            2)
+                [[ -n "$line" ]] || return 1
+                printf '%s\n' "$line"
+                return 0
+                ;;
+        esac
+    done < "$file" 2>/dev/null
+    return 1
+}
+
 # =============================================================================
 # detect_change_scope() FUNCTION EXISTS
 # =============================================================================
@@ -624,7 +648,7 @@ test('adds', () => expect(add(2, 3)).toBe(5));" > math.test.ts
     run_test_loop "$TEST_TMP/repo" "feature-ts-bad-base" "" "typescript" || true
 
     local step1_cmd
-    step1_cmd=$(grep -A2 "^STEP 1 — TEST EXECUTION" "$prompt_file" | sed -n '3p')
+    step1_cmd=$(_step1_command "$prompt_file") || fail "no STEP 1 command in prompt"
     [[ "$step1_cmd" == "cd $TEST_TMP/repo && npx jest --passWithNoTests --changedSince=no-such-ref-1420" ]] || {
         echo "unexpected STEP 1 command: $step1_cmd" >&2
         return 1
@@ -849,53 +873,6 @@ SHIM
         grep -qF "STEP 1 — TEST EXECUTION: NO SUITE COMMAND" "$prompt_file"
     expect_ok "prompt must give the Jest-skip reason" \
         grep -qF "so Jest is skipped" "$prompt_file"
-}
-
-@test "run_test_loop names only the .ts source when a .yaml, .json and .ts changed" {
-    cd "$TEST_TMP/repo"
-    git checkout -q -b feature-ts-yaml-json-plus-ts
-
-    echo "key: value" > settings.yaml
-    echo '{"key":"value"}' > settings.json
-    echo "export const sub = (a, b) => a - b;" > sub.ts
-    git add settings.yaml settings.json sub.ts
-    git commit -q -m "add yaml, json and ts"
-
-    local prompt_file="$TEST_TMP/yaml_json_ts_prompt"
-    export prompt_file
-
-    run_stage() {
-        local stage_name="$1"
-        local prompt="$2"
-        case "$stage_name" in
-            test-iter-*)
-                printf '%s' "$prompt" > "$prompt_file"
-                echo '{"result":"passed","summary":"Tests passed","validation_result":"passed","validation_summary":"Validated"}'
-                ;;
-        esac
-    }
-    export -f run_stage
-
-    comment_issue() { :; }
-    export -f comment_issue
-
-    run_test_loop "$TEST_TMP/repo" "feature-ts-yaml-json-plus-ts" "" "typescript"
-
-    expect_ok "test-iter prompt must have been captured" test -f "$prompt_file"
-    local step1_cmd
-    step1_cmd=$(grep -A2 "^STEP 1 — TEST EXECUTION" "$prompt_file" | sed -n '3p')
-    [[ "$step1_cmd" == *"npx jest --passWithNoTests --findRelatedTests"* ]] || {
-        echo "unexpected STEP 1 command: $step1_cmd" >&2
-        return 1
-    }
-    [[ "$step1_cmd" == *"sub.ts"* ]] || {
-        echo "sub.ts missing from STEP 1 command: $step1_cmd" >&2
-        return 1
-    }
-    [[ "$step1_cmd" != *"settings.yaml"* && "$step1_cmd" != *"settings.json"* ]] || {
-        echo "settings file leaked into STEP 1 command: $step1_cmd" >&2
-        return 1
-    }
 }
 
 @test "run_test_loop handles mixed scope with explicit test files" {
@@ -3433,9 +3410,13 @@ _assert_e2e_verify_runs_for_scope() {
     local captured
     captured=$(< "$prompt_file")
     # STEP 1 (Jest) should NOT contain run-tests.sh or bats
-    local step1_cmd
-    step1_cmd=$(echo "$captured" | grep -A1 "STEP 1 —" | grep -v "STEP 1" || true)
-    [[ "$step1_cmd" != *"run-tests.sh"* ]] || [[ "$step1_cmd" != *"bats"* ]]
+    local step1_cmd step1_body
+    step1_cmd=$(_step1_command "$prompt_file") || fail "no STEP 1 command in prompt"
+    [[ "$step1_cmd" == *"npx jest"* ]] || fail "STEP 1 is not Jest: $step1_cmd"
+    # Strip the "cd <tmp>/repo && " prefix: the temp dir name may contain "bats".
+    step1_body="${step1_cmd#*&& }"
+    [[ "$step1_body" != *"run-tests.sh"* && "$step1_body" != *"bats"* ]] || fail \
+        "BATS leaked into STEP 1: $step1_cmd"
     # But BATS should appear as STEP 1c (informational)
     [[ "$captured" == *"STEP 1c"* ]]
     [[ "$captured" == *"informational only"* ]]
@@ -4506,9 +4487,9 @@ _assert_prompt_runs_unit_cmd() {
     [ "$exit_status" -eq 0 ] || fail "run_test_loop should exit 0, got $exit_status"
 
     local cmd
-    cmd=$(grep -o 'npx jest --passWithNoTests --findRelatedTests[^`]*' \
-        "$prompt_file" | head -1)
-    [[ -n "$cmd" ]] || fail "no findRelatedTests command in prompt"
+    cmd=$(_step1_command "$prompt_file") || fail "no STEP 1 command in prompt"
+    [[ "$cmd" == *"npx jest --passWithNoTests --findRelatedTests"* ]] || fail \
+        "no findRelatedTests command in STEP 1: $cmd"
     for f in a.mjs b.cjs c.mts d.cts; do
         [[ "$cmd" == *"$f"* ]] || fail "$f missing from: $cmd"
     done
@@ -4588,9 +4569,9 @@ _assert_prompt_runs_unit_cmd() {
     [ "$exit_status" -eq 0 ] || fail "run_test_loop should exit 0, got $exit_status"
 
     local cmd
-    cmd=$(grep -o 'npx jest --passWithNoTests --findRelatedTests[^`]*' \
-        "$prompt_file" | head -1)
-    [[ -n "$cmd" ]] || fail "no findRelatedTests command in prompt"
+    cmd=$(_step1_command "$prompt_file") || fail "no STEP 1 command in prompt"
+    [[ "$cmd" == *"npx jest --passWithNoTests --findRelatedTests"* ]] || fail \
+        "no findRelatedTests command in STEP 1: $cmd"
     local expected
     expected="--findRelatedTests $(printf '%q' 'src dir/my file.ts')"
     [[ "$cmd" == *"$expected"* ]] || fail \
@@ -4629,10 +4610,9 @@ _assert_prompt_runs_unit_cmd() {
 
     [[ -f "$prompt_file" ]] || fail "test-iter prompt was not captured"
     local cmd
-    cmd=$(grep -o 'npx jest --passWithNoTests --findRelatedTests[^`]*' \
-        "$prompt_file" | head -1)
-    [[ -n "$cmd" ]] || fail "no findRelatedTests command in prompt"
-    [[ "$cmd" == *"widget.ts"* ]] || fail "widget.ts missing from: $cmd"
+    cmd=$(_step1_command "$prompt_file") || fail "no STEP 1 command in prompt"
+    local expected="cd $TEST_TMP/repo && npx jest --passWithNoTests --findRelatedTests widget.ts"
+    [[ "$cmd" == "$expected" ]] || fail "STEP 1 command mismatch; expected '$expected', got: $cmd"
     [[ "$cmd" != *"settings.yaml"* ]] || fail "settings.yaml leaked into: $cmd"
     [[ "$cmd" != *"settings.json"* ]] || fail "settings.json leaked into: $cmd"
 }
