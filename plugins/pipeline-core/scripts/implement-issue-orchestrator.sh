@@ -12896,7 +12896,7 @@ run_test_loop() {
         # the changed source files. A diff with no Jest-relevant source file
         # (config, YAML, .mjs) runs no Jest at all.
         local related_raw related_exit related_src="" related_file
-        local related_err=""
+        local related_err="" related_rerun_exit=0
         related_raw=$(timeout "$TEST_LOOP_GIT_TIMEOUT" git -C "$loop_dir" \
             diff "$BASE_BRANCH"...HEAD --name-only 2>/dev/null)
         related_exit=$?
@@ -12905,8 +12905,16 @@ run_test_loop() {
             # success path needs neither a temp file nor a second diff.
             related_err=$(timeout "$TEST_LOOP_GIT_TIMEOUT" git -C "$loop_dir" \
                 diff "$BASE_BRANCH"...HEAD --name-only 2>&1 >/dev/null)
+            related_rerun_exit=$?
             related_err=$(tr '\n' ' ' <<< "$related_err")
             related_err="${related_err% }"
+            # Only a failed rerun's stderr describes the failure; a rerun
+            # that timed out or succeeded has none to report.
+            if (( related_rerun_exit == 124 )); then
+                related_err="stderr rerun timed out"
+            elif (( related_rerun_exit == 0 )); then
+                related_err="rerun succeeded, failure was transient"
+            fi
         fi
         if (( related_exit != 0 )); then
             if (( related_exit == 124 )); then
