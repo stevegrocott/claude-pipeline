@@ -48,8 +48,10 @@ teardown() {
 }
 
 # _step1_command <prompt_file>
-# Prints the command line under "STEP 1 — TEST EXECUTION" / "Run the following
-# command:" and returns 0. Prints nothing and returns 1 for a missing header, the
+# Prints the command line under the exact em-dash header "STEP 1 — TEST EXECUTION"
+# / "Run the following command:" and returns 0. The header comes from the
+# step1_section text in run_test_loop; if that header changes, this helper
+# returns 1. Prints nothing and returns 1 for a missing header, the
 # NO SUITE COMMAND variant, a missing "Run" line, an empty command line, or an
 # empty/unreadable file. Builtins only; not a test.
 _step1_command() {
@@ -3521,10 +3523,10 @@ _assert_e2e_verify_runs_for_scope() {
 
     grep -q "Playwright specs detected (excluded from Jest): e2e/login.spec.mts" "$LOG_FILE" \
         || fail "spec not logged as Playwright; log: $(cat "$LOG_FILE")"
-    if [[ -f "$prompt_file" ]]; then
-        ! grep -q "login.spec.mts" <(grep "npx jest" "$prompt_file" || true) \
-            || fail "login.spec.mts leaked into a Jest line"
-    fi
+    expect_ok "test-iter prompt must have been captured" test -f "$prompt_file"
+    expect_not_ok "no 'npx jest' may appear anywhere in the prompt" grep -q "npx jest" "$prompt_file"
+    expect_ok "prompt must carry the NO SUITE COMMAND STEP 1 header" \
+        grep -qF "STEP 1 — TEST EXECUTION: NO SUITE COMMAND" "$prompt_file"
 }
 
 # =============================================================================
