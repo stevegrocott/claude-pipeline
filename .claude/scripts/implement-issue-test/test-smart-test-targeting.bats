@@ -662,43 +662,46 @@ test('adds', () => expect(add(2, 3)).toBe(5));" > math.test.ts
         grep -qiE "WARN.*git diff failed.*unknown revision.*--changedSince fallback" "$LOG_FILE"
 }
 
-@test "run_test_loop names a timed-out stderr rerun in the git diff failed warning and falls back to --changedSince" {
-    cd "$TEST_TMP/repo"
-    git checkout -q -b feature-ts-rerun-timeout
+# _run_rerun_scenario <label> <shim_case_arms>
+# Shared setup for the related-tests diff tests. Commits a lone mod.ts on a new
+# branch, puts a git shim first on PATH and runs run_test_loop with a stubbed
+# run_stage. The shim counts `BASE...HEAD --name-only` calls: call 1 is the
+# changed-test detection, call 2 the related-tests diff, call 3 the stderr
+# rerun. <shim_case_arms> is the body of a `case $n in ... esac` over that
+# call number (e.g. `2) exit 128 ;;`); pass "" for no failing arm, so every
+# call passes through to real git. Sets RERUN_CALLS (call-count file) and
+# RERUN_PROMPT (captured test-stage prompt). Not a test.
+_run_rerun_scenario() {
+    local label="$1" arms="$2"
 
+    cd "$TEST_TMP/repo"
+    git checkout -q -b "feature-ts-$label"
     echo "export const mod = (a, b) => a % b;" > mod.ts
     git add mod.ts
     git commit -q -m "add ts"
 
     local real_git
     real_git=$(command -v git)
-    local shim_dir="$TEST_TMP/rerun-timeout-bin"
-    local calls="$TEST_TMP/rerun-timeout-calls"
+    local shim_dir="$TEST_TMP/$label-bin"
+    RERUN_CALLS="$TEST_TMP/$label-calls"
+    RERUN_PROMPT="$TEST_TMP/${label}_prompt"
     mkdir -p "$shim_dir"
 
-    # git shim: counts BASE...HEAD --name-only calls. Call 1 is the changed-test
-    # detection and passes through. Call 2 is the related-tests diff and fails
-    # with 128. Call 3 is the stderr rerun and hangs until `timeout` kills it.
-    # Later calls pass through.
     cat > "$shim_dir/git" <<SHIM
 #!/bin/bash
 args=" \$* "
 if [[ "\$args" == *" diff "* && "\$args" == *"...HEAD"* && "\$args" == *" --name-only "* ]]; then
-    echo x >> "$calls"
-    n=\$(wc -l < "$calls")
-    if (( n == 2 )); then
-        echo "fatal: simulated failure" >&2
-        exit 128
-    fi
-    if (( n == 3 )); then
-        exec sleep 30
-    fi
+    echo x >> "$RERUN_CALLS"
+    n=\$(( \$(wc -l < "$RERUN_CALLS") ))
+    case \$n in
+$arms
+    esac
 fi
 exec "$real_git" "\$@"
 SHIM
     chmod +x "$shim_dir/git"
 
-    local prompt_file="$TEST_TMP/rerun_timeout_prompt"
+    local prompt_file="$RERUN_PROMPT"
     export prompt_file
 
     run_stage() {
@@ -717,23 +720,29 @@ SHIM
     export -f comment_issue
 
     export BASE_BRANCH="main"
-    export TEST_LOOP_GIT_TIMEOUT=2
+    export TEST_LOOP_GIT_TIMEOUT=1
     export PATH="$shim_dir:$PATH"
 
     # Exit status is not under test here; the prompt and log are.
-    run_test_loop "$TEST_TMP/repo" "feature-ts-rerun-timeout" "" "typescript" || true
+    run_test_loop "$TEST_TMP/repo" "feature-ts-$label" "" "typescript" || true
+}
+
+@test "run_test_loop names a timed-out stderr rerun in the git diff failed warning and falls back to --changedSince" {
+    # Call 2 fails with 128; call 3 (the rerun) hangs until `timeout` kills it.
+    _run_rerun_scenario rerun-timeout '        2) echo "fatal: simulated failure" >&2; exit 128 ;;
+        3) exec sleep 5 ;;'
 
     # The shim must have seen all three diffs; otherwise the rerun never
     # happened and the assertions below would not be about the rerun.
     local diff_call_count
-    diff_call_count=$(wc -l < "$calls" 2>/dev/null || echo 0)
+    diff_call_count=$(wc -l < "$RERUN_CALLS" 2>/dev/null || echo 0)
     (( diff_call_count >= 3 )) || {
         echo "expected at least 3 --name-only diff calls, saw $diff_call_count" >&2
         return 1
     }
 
     local step1_cmd
-    step1_cmd=$(_step1_command "$prompt_file") || fail "no STEP 1 command in prompt"
+    step1_cmd=$(_step1_command "$RERUN_PROMPT") || fail "no STEP 1 command in prompt"
     [[ "$step1_cmd" == "cd $TEST_TMP/repo && npx jest --passWithNoTests --changedSince=main" ]] || {
         echo "unexpected STEP 1 command: $step1_cmd" >&2
         return 1
@@ -743,76 +752,48 @@ SHIM
 }
 
 @test "run_test_loop names a successful stderr rerun in the git diff failed warning and falls back to --changedSince" {
-    cd "$TEST_TMP/repo"
-    git checkout -q -b feature-ts-rerun-ok
-
-    echo "export const mod = (a, b) => a % b;" > mod.ts
-    git add mod.ts
-    git commit -q -m "add ts"
-
-    local real_git
-    real_git=$(command -v git)
-    local shim_dir="$TEST_TMP/rerun-ok-bin"
-    local calls="$TEST_TMP/rerun-ok-calls"
-    mkdir -p "$shim_dir"
-
-    # git shim: counts BASE...HEAD --name-only calls. Call 1 is the changed-test
-    # detection and passes through. Call 2 is the related-tests diff and fails
-    # with 128. Call 3 is the stderr rerun and passes through, exiting 0.
-    cat > "$shim_dir/git" <<SHIM
-#!/bin/bash
-args=" \$* "
-if [[ "\$args" == *" diff "* && "\$args" == *"...HEAD"* && "\$args" == *" --name-only "* ]]; then
-    echo x >> "$calls"
-    n=\$(wc -l < "$calls")
-    if (( n == 2 )); then
-        echo "fatal: simulated failure" >&2
-        exit 128
-    fi
-fi
-exec "$real_git" "\$@"
-SHIM
-    chmod +x "$shim_dir/git"
-
-    local prompt_file="$TEST_TMP/rerun_ok_prompt"
-    export prompt_file
-
-    run_stage() {
-        local stage_name="$1"
-        local prompt="$2"
-        case "$stage_name" in
-            test-iter-*)
-                printf '%s' "$prompt" > "$prompt_file"
-                echo '{"result":"passed","summary":"Tests passed","validation_result":"passed","validation_summary":"Validated"}'
-                ;;
-        esac
-    }
-    export -f run_stage
-
-    comment_issue() { :; }
-    export -f comment_issue
-
-    export BASE_BRANCH="main"
-    export TEST_LOOP_GIT_TIMEOUT=2
-    export PATH="$shim_dir:$PATH"
-
-    run_test_loop "$TEST_TMP/repo" "feature-ts-rerun-ok" "" "typescript" || true
+    # Call 2 fails with 128; call 3 (the rerun) passes through and exits 0.
+    _run_rerun_scenario rerun-ok '        2) echo "fatal: simulated failure" >&2; exit 128 ;;'
 
     local diff_call_count
-    diff_call_count=$(wc -l < "$calls" 2>/dev/null || echo 0)
+    diff_call_count=$(wc -l < "$RERUN_CALLS" 2>/dev/null || echo 0)
     (( diff_call_count >= 3 )) || {
         echo "expected at least 3 --name-only diff calls, saw $diff_call_count" >&2
         return 1
     }
 
     local step1_cmd
-    step1_cmd=$(_step1_command "$prompt_file") || fail "no STEP 1 command in prompt"
+    step1_cmd=$(_step1_command "$RERUN_PROMPT") || fail "no STEP 1 command in prompt"
     [[ "$step1_cmd" == "cd $TEST_TMP/repo && npx jest --passWithNoTests --changedSince=main" ]] || {
         echo "unexpected STEP 1 command: $step1_cmd" >&2
         return 1
     }
     expect_ok "the warning must say the rerun succeeded and the failure was transient" \
         grep -qF "git diff failed (exit 128: rerun succeeded, failure was transient) — using --changedSince fallback" "$LOG_FILE"
+}
+
+@test "run_test_loop runs the related-tests git diff exactly once when it succeeds" {
+    # No failing arm: every diff passes through to real git.
+    _run_rerun_scenario rerun-none ""
+
+    # One iteration makes three such diffs: changed-test detection (1), the
+    # related-tests diff (2) and the per-iteration validation file list (3).
+    # A fourth call would be the failure-path stderr rerun running on success.
+    local diff_call_count
+    diff_call_count=$(wc -l < "$RERUN_CALLS" 2>/dev/null || echo 0)
+    (( diff_call_count == 3 )) || {
+        echo "expected exactly 3 --name-only diff calls, saw $diff_call_count" >&2
+        return 1
+    }
+
+    local step1_cmd
+    step1_cmd=$(_step1_command "$RERUN_PROMPT") || fail "no STEP 1 command in prompt"
+    [[ "$step1_cmd" == "cd $TEST_TMP/repo && npx jest --passWithNoTests --findRelatedTests mod.ts" ]] || {
+        echo "unexpected STEP 1 command: $step1_cmd" >&2
+        return 1
+    }
+    expect_ok "no git diff warning on the success path" \
+        bash -c '! grep -qi "git diff \(failed\|timed out\)" "$1"' _ "$LOG_FILE"
 }
 
 @test "run_test_loop leaves no related-diff-err file in TMPDIR when SIGTERMed during the related-tests git diff" {
