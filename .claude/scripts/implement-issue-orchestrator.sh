@@ -6567,7 +6567,7 @@ _infer_agent_from_path() {
 		sh|bats|bash)
 			candidate="bash-script-craftsman"
 			;;
-		ts|tsx|js|jsx|mjs|cjs)
+		ts|tsx|js|jsx|mjs|cjs|mts|cts)
 			# Disambiguate frontend vs backend via FRONTEND_PATH_PATTERNS.
 			#   Patterns set + path matches  → frontend specialist
 			#   Patterns set + no match      → backend specialist
@@ -12320,7 +12320,7 @@ detect_change_scope() {
         fi
 
         case "$file" in
-            *.ts|*.tsx|*.js|*.jsx|*.mjs|*.cjs) has_ts=true ;;
+            *.ts|*.tsx|*.js|*.jsx|*.mjs|*.cjs|*.mts|*.cts) has_ts=true ;;
             # Pipeline scripts (.claude/scripts/) have bats tests — route to bash
             # Note: in case patterns, * matches / so .claude/scripts/*.sh covers
             # any depth under scripts/ (e.g. .claude/scripts/sub/file.sh)

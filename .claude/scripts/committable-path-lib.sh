@@ -51,7 +51,7 @@ committable_path_class() {
 		.claude/agents/**) return 0 ;;
 		.claude/skills/**) return 0 ;;
 		plugins/pipeline-core/skills/**) return 0 ;;
-		*.ts | *.tsx | *.js | *.jsx | *.mjs | *.cjs) return 0 ;;
+		*.ts | *.tsx | *.mts | *.cts | *.js | *.jsx | *.mjs | *.cjs) return 0 ;;
 		# *.bash is a shell source exactly like *.sh (issue #928): the
 		# bats helper libraries are .bash files.
 		*.sh | *.bash | *.bats | *.py | *.go | *.rb | *.java | *.rs)

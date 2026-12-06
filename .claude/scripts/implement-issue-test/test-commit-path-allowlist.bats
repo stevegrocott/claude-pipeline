@@ -349,3 +349,16 @@ intake_verdict_with_class_override() {
     [[ "$output" != *"hard-denied path:"* ]] \
         || fail "Workflow path still hard-denied under class->0. Got: $output"
 }
+
+# =============================================================================
+# TypeScript ESM/CJS source extensions (issue #1448)
+# =============================================================================
+
+@test "committable_path_class returns 0 for src/server.mts and src/server.cts" {
+    local p
+    for p in src/server.mts src/server.cts; do
+        run bash -c 'source "$1/.claude/scripts/committable-path-lib.sh"; committable_path_class "$2"' \
+            _ "$BATS_TEST_DIRNAME/../../.." "$p"
+        [ "$status" -eq 0 ] || fail "Expected $p class 0. Got status $status: $output"
+    done
+}
