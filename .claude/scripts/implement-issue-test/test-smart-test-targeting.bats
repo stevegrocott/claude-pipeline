@@ -660,6 +660,86 @@ test('adds', () => expect(add(2, 3)).toBe(5));" > math.test.ts
         grep -qiE "WARN.*git diff failed.*unknown revision.*--changedSince fallback" "$LOG_FILE"
 }
 
+@test "run_test_loop names a timed-out stderr rerun in the git diff failed warning and falls back to --changedSince" {
+    cd "$TEST_TMP/repo"
+    git checkout -q -b feature-ts-rerun-timeout
+
+    echo "export const mod = (a, b) => a % b;" > mod.ts
+    git add mod.ts
+    git commit -q -m "add ts"
+
+    local real_git
+    real_git=$(command -v git)
+    local shim_dir="$TEST_TMP/rerun-timeout-bin"
+    local calls="$TEST_TMP/rerun-timeout-calls"
+    mkdir -p "$shim_dir"
+
+    # git shim: counts BASE...HEAD --name-only calls. Call 1 is the changed-test
+    # detection and passes through. Call 2 is the related-tests diff and fails
+    # with 128. Call 3 is the stderr rerun and hangs until `timeout` kills it.
+    # Later calls pass through.
+    cat > "$shim_dir/git" <<SHIM
+#!/bin/bash
+args=" \$* "
+if [[ "\$args" == *" diff "* && "\$args" == *"...HEAD"* && "\$args" == *" --name-only "* ]]; then
+    echo x >> "$calls"
+    n=\$(wc -l < "$calls")
+    if (( n == 2 )); then
+        echo "fatal: simulated failure" >&2
+        exit 128
+    fi
+    if (( n == 3 )); then
+        exec sleep 30
+    fi
+fi
+exec "$real_git" "\$@"
+SHIM
+    chmod +x "$shim_dir/git"
+
+    local prompt_file="$TEST_TMP/rerun_timeout_prompt"
+    export prompt_file
+
+    run_stage() {
+        local stage_name="$1"
+        local prompt="$2"
+        case "$stage_name" in
+            test-iter-*)
+                printf '%s' "$prompt" > "$prompt_file"
+                echo '{"result":"passed","summary":"Tests passed","validation_result":"passed","validation_summary":"Validated"}'
+                ;;
+        esac
+    }
+    export -f run_stage
+
+    comment_issue() { :; }
+    export -f comment_issue
+
+    export BASE_BRANCH="main"
+    export TEST_LOOP_GIT_TIMEOUT=2
+    export PATH="$shim_dir:$PATH"
+
+    # Exit status is not under test here; the prompt and log are.
+    run_test_loop "$TEST_TMP/repo" "feature-ts-rerun-timeout" "" "typescript" || true
+
+    # The shim must have seen all three diffs; otherwise the rerun never
+    # happened and the assertions below would not be about the rerun.
+    local diff_call_count
+    diff_call_count=$(wc -l < "$calls" 2>/dev/null || echo 0)
+    (( diff_call_count >= 3 )) || {
+        echo "expected at least 3 --name-only diff calls, saw $diff_call_count" >&2
+        return 1
+    }
+
+    local step1_cmd
+    step1_cmd=$(_step1_command "$prompt_file") || fail "no STEP 1 command in prompt"
+    [[ "$step1_cmd" == "cd $TEST_TMP/repo && npx jest --passWithNoTests --changedSince=main" ]] || {
+        echo "unexpected STEP 1 command: $step1_cmd" >&2
+        return 1
+    }
+    expect_ok "the warning must say the stderr rerun timed out" \
+        grep -qF "git diff failed (exit 128: stderr rerun timed out) — using --changedSince fallback" "$LOG_FILE"
+}
+
 @test "run_test_loop leaves no related-diff-err file in TMPDIR when SIGTERMed during the related-tests git diff" {
     cd "$TEST_TMP/repo"
     git checkout -q -b feature-ts-sigterm
