@@ -599,8 +599,12 @@ test('adds', () => expect(add(2, 3)).toBe(5));" > math.test.ts
     # Exit status is not under test here; the prompt and log are.
     run_test_loop "$TEST_TMP/repo" "feature-ts-bad-base" "" "typescript" || true
 
-    expect_ok "prompt must run Jest with the --changedSince fallback" \
-        grep -qF "npx jest --passWithNoTests --changedSince" "$prompt_file"
+    local step1_cmd
+    step1_cmd=$(grep -A2 "^STEP 1 — TEST EXECUTION" "$prompt_file" | sed -n '3p')
+    [[ "$step1_cmd" == "cd $TEST_TMP/repo && npx jest --passWithNoTests --changedSince=no-such-ref-1420" ]] || {
+        echo "unexpected STEP 1 command: $step1_cmd" >&2
+        return 1
+    }
     expect_ok "a warning naming the git diff failure must be logged" \
         grep -qiE "WARN.*git diff (failed|error)" "$LOG_FILE"
     # git's own stderr must be on that same single warning line
@@ -729,6 +733,57 @@ test('adds', () => expect(add(2, 3)).toBe(5));" > math.test.ts
     expect_not_ok "prompt must not run Jest" grep -qF "npx jest" "$prompt_file"
     expect_not_ok "prompt must not mention settings.yaml" grep -qF "settings.yaml" "$prompt_file"
     expect_not_ok "prompt must not mention settings.json" grep -qF "settings.json" "$prompt_file"
+    expect_ok "prompt must be the no-suite STEP 1" \
+        grep -qF "STEP 1 — TEST EXECUTION: NO SUITE COMMAND" "$prompt_file"
+    expect_ok "prompt must give the Jest-skip reason" \
+        grep -qF "so Jest is skipped" "$prompt_file"
+}
+
+@test "run_test_loop names only the .ts source when a .yaml, .json and .ts changed" {
+    cd "$TEST_TMP/repo"
+    git checkout -q -b feature-ts-yaml-json-plus-ts
+
+    echo "key: value" > settings.yaml
+    echo '{"key":"value"}' > settings.json
+    echo "export const sub = (a, b) => a - b;" > sub.ts
+    git add settings.yaml settings.json sub.ts
+    git commit -q -m "add yaml, json and ts"
+
+    local prompt_file="$TEST_TMP/yaml_json_ts_prompt"
+    export prompt_file
+
+    run_stage() {
+        local stage_name="$1"
+        local prompt="$2"
+        case "$stage_name" in
+            test-iter-*)
+                printf '%s' "$prompt" > "$prompt_file"
+                echo '{"result":"passed","summary":"Tests passed","validation_result":"passed","validation_summary":"Validated"}'
+                ;;
+        esac
+    }
+    export -f run_stage
+
+    comment_issue() { :; }
+    export -f comment_issue
+
+    run_test_loop "$TEST_TMP/repo" "feature-ts-yaml-json-plus-ts" "" "typescript"
+
+    expect_ok "test-iter prompt must have been captured" test -f "$prompt_file"
+    local step1_cmd
+    step1_cmd=$(grep -A2 "^STEP 1 — TEST EXECUTION" "$prompt_file" | sed -n '3p')
+    [[ "$step1_cmd" == *"npx jest --passWithNoTests --findRelatedTests"* ]] || {
+        echo "unexpected STEP 1 command: $step1_cmd" >&2
+        return 1
+    }
+    [[ "$step1_cmd" == *"sub.ts"* ]] || {
+        echo "sub.ts missing from STEP 1 command: $step1_cmd" >&2
+        return 1
+    }
+    [[ "$step1_cmd" != *"settings.yaml"* && "$step1_cmd" != *"settings.json"* ]] || {
+        echo "settings file leaked into STEP 1 command: $step1_cmd" >&2
+        return 1
+    }
 }
 
 @test "run_test_loop handles mixed scope with explicit test files" {
@@ -4297,7 +4352,9 @@ _assert_prompt_runs_unit_cmd() {
     comment_issue() { :; }
     export -f comment_issue
 
-    run_test_loop "$TEST_TMP/repo" "feature-1420-exts" "" "typescript" || true
+    local exit_status=0
+    run_test_loop "$TEST_TMP/repo" "feature-1420-exts" "" "typescript" || exit_status=$?
+    [ "$exit_status" -eq 0 ] || fail "run_test_loop should exit 0, got $exit_status"
 
     local cmd
     cmd=$(grep -o 'npx jest --passWithNoTests --findRelatedTests[^`]*' \
@@ -4336,13 +4393,19 @@ _assert_prompt_runs_unit_cmd() {
     comment_issue() { :; }
     export -f comment_issue
 
-    run_test_loop "$TEST_TMP/repo" "feature-1423-dts-only" "" "typescript" || true
+    local exit_status=0
+    run_test_loop "$TEST_TMP/repo" "feature-1423-dts-only" "" "typescript" || exit_status=$?
+    [ "$exit_status" -eq 0 ] || fail "run_test_loop should exit 0, got $exit_status"
 
     [[ -f "$prompt_file" ]] || fail "test-iter prompt was not captured"
     local captured
     captured=$(< "$prompt_file")
     [[ "$captured" != *"npx jest"* ]] || fail \
         "a .d.ts-only diff must not run Jest; got: $captured"
+    [[ "$captured" == *"STEP 1 — TEST EXECUTION: NO SUITE COMMAND"* ]] || fail \
+        "a .d.ts-only diff must get the no-suite STEP 1; got: $captured"
+    [[ "$captured" == *"so Jest is skipped"* ]] || fail \
+        "the prompt must give the Jest-skip reason; got: $captured"
 }
 
 @test "#1423: a path with a space reaches --findRelatedTests escaped" {
@@ -4371,7 +4434,9 @@ _assert_prompt_runs_unit_cmd() {
     comment_issue() { :; }
     export -f comment_issue
 
-    run_test_loop "$TEST_TMP/repo" "feature-1423-space" "" "typescript" || true
+    local exit_status=0
+    run_test_loop "$TEST_TMP/repo" "feature-1423-space" "" "typescript" || exit_status=$?
+    [ "$exit_status" -eq 0 ] || fail "run_test_loop should exit 0, got $exit_status"
 
     local cmd
     cmd=$(grep -o 'npx jest --passWithNoTests --findRelatedTests[^`]*' \
@@ -4381,6 +4446,46 @@ _assert_prompt_runs_unit_cmd() {
     expected="--findRelatedTests $(printf '%q' 'src dir/my file.ts')"
     [[ "$cmd" == *"$expected"* ]] || fail \
         "path with a space must be escaped; expected '$expected' in: $cmd"
+}
+
+@test "#1432: yaml and json beside a .ts source give findRelatedTests on the .ts only" {
+    unset TEST_UNIT_CMD
+    cd "$TEST_TMP/repo"
+    git checkout -q -b feature-1432-mixed main
+
+    printf 'a: 1\n' > settings.yaml
+    printf '{}\n' > settings.json
+    printf 'export const x = 1;\n' > widget.ts
+    git add settings.yaml settings.json widget.ts
+    git commit -q -m "add yaml, json and a ts source"
+
+    local prompt_file="$TEST_TMP/mixed_prompt"
+    export prompt_file
+
+    run_stage() {
+        case "$1" in
+            test-iter-*)
+                printf '%s' "$2" > "$prompt_file"
+                echo '{"status":"success","output":{"result":"passed","summary":"ok","validation_result":"passed","validation_summary":"ok"}}'
+                ;;
+            *) echo '{"status":"success","output":{"result":"passed","summary":"ok"}}' ;;
+        esac
+    }
+    export -f run_stage
+    comment_issue() { :; }
+    export -f comment_issue
+
+    run run_test_loop "$TEST_TMP/repo" "feature-1432-mixed" "" "typescript"
+    [ "$status" -eq 0 ]
+
+    [[ -f "$prompt_file" ]] || fail "test-iter prompt was not captured"
+    local cmd
+    cmd=$(grep -o 'npx jest --passWithNoTests --findRelatedTests[^`]*' \
+        "$prompt_file" | head -1)
+    [[ -n "$cmd" ]] || fail "no findRelatedTests command in prompt"
+    [[ "$cmd" == *"widget.ts"* ]] || fail "widget.ts missing from: $cmd"
+    [[ "$cmd" != *"settings.yaml"* ]] || fail "settings.yaml leaked into: $cmd"
+    [[ "$cmd" != *"settings.json"* ]] || fail "settings.json leaked into: $cmd"
 }
 
 @test "#965 AC4: a TypeScript scope WITH TEST_UNIT_CMD still keeps incremental Jest" {
