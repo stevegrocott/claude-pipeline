@@ -47,6 +47,30 @@ teardown() {
     teardown_test_env
 }
 
+# _step1_command <prompt_file>
+# Prints the command line under "STEP 1 — TEST EXECUTION" / "Run the following
+# command:" and returns 0. Prints nothing and returns 1 for a missing header, the
+# NO SUITE COMMAND variant, a missing "Run" line, an empty command line, or an
+# empty/unreadable file. Builtins only; not a test.
+_step1_command() {
+    local file="$1" line state=0
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        case "$state" in
+            0) [[ "$line" == "STEP 1 — TEST EXECUTION" ]] && state=1 ;;
+            1)
+                [[ "$line" == "Run the following command:" ]] || return 1
+                state=2
+                ;;
+            2)
+                [[ -n "$line" ]] || return 1
+                printf '%s\n' "$line"
+                return 0
+                ;;
+        esac
+    done < "$file" 2>/dev/null
+    return 1
+}
+
 # =============================================================================
 # detect_change_scope() FUNCTION EXISTS
 # =============================================================================
