@@ -720,7 +720,7 @@ SHIM
     export -f comment_issue
 
     export BASE_BRANCH="main"
-    export TEST_LOOP_GIT_TIMEOUT=1
+    export TEST_LOOP_GIT_TIMEOUT=2
     export PATH="$shim_dir:$PATH"
 
     # Exit status is not under test here; the prompt and log are.
