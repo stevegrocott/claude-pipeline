@@ -1212,8 +1212,9 @@ _set_tasks() {
 # Extract the deferred-BATS CI block from a file (default: the orchestrator).
 # Anchored on the MERGE GATE banner, not on indentation: the block runs from
 # the _bats_ci_deferred declaration up to the banner, minus trailing comment
-# and blank lines. Returns 99 when the block lacks the elif (which also covers an
-# empty block), the skip log line or the helper call, or when the MERGE GATE banner is never reached.
+# and blank lines. Returns 99 when the block lacks the elif (which also
+# covers an empty block), the skip log line or the helper call, or when
+# the MERGE GATE banner is never reached.
 extract_deferred_ci_block() {
 	local file="${1:-$ORCHESTRATOR_SCRIPT}" block
 	block=$(awk '
@@ -1334,4 +1335,20 @@ run_deferred_ci_block() {
 	printf 'local _bats_ci_deferred=false\nif x; then\n  :\nelif y; then\n  log "Skipping deferred BATS CI check"\nelse\n  _verify_deferred_bats_via_ci\nfi\n' > "$f"
 	run extract_deferred_ci_block "$f"
 	[ "$status" -eq 99 ]
+}
+
+@test "extract_deferred_ci_block returns 99 with empty output for an empty file" {
+	local f="$BATS_TEST_TMPDIR/empty.sh"
+	: > "$f"
+	run extract_deferred_ci_block "$f"
+	[ "$status" -eq 99 ]
+	[ -z "$output" ]
+}
+
+@test "extract_deferred_ci_block returns 99 for a non-empty file with no _bats_ci_deferred anchor" {
+	local f="$BATS_TEST_TMPDIR/noanchor.sh"
+	printf 'if x; then\n  :\nelif y; then\n  log "Skipping deferred BATS CI check"\nelse\n  _verify_deferred_bats_via_ci\nfi\n# MERGE GATE\n' > "$f"
+	run extract_deferred_ci_block "$f"
+	[ "$status" -eq 99 ]
+	[ -z "$output" ]
 }
