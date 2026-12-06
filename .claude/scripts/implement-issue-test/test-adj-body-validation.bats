@@ -254,6 +254,26 @@ teardown() {
 	[ "$output" = "fastify-backend-developer" ]
 }
 
+@test "_infer_agent_from_path: orchestrator copy maps .mts to fastify-backend-developer" {
+	export FRONTEND_PATH_PATTERNS="src/components/*"
+	run _infer_agent_from_path "src/services/user.mts"
+	[ "$status" -eq 0 ] || return 1
+	[ "$output" = "fastify-backend-developer" ]
+}
+
+@test "_infer_agent_from_path: issue-body-lib copy maps .cts to fastify-backend-developer" {
+	local agents_dir="$TEST_TMP/lib_agents"
+	mkdir -p "$agents_dir"
+	printf -- '---\nname: fastify-backend-developer\n---\n' >"$agents_dir/fastify-backend-developer.md"
+	local lib="${TEST_DIR}/../issue-body-lib.sh"
+	run env -u _IMPLEMENT_ISSUE_ORCHESTRATOR_SCRIPT_DIR \
+		FRONTEND_PATH_PATTERNS="src/components/*" \
+		ISSUE_BODY_AGENTS_DIR="$agents_dir" \
+		bash -c 'source "$1" && _infer_agent_from_path "src/services/user.cts"' _ "$lib"
+	[ "$status" -eq 0 ] || return 1
+	[ "$output" = "fastify-backend-developer" ]
+}
+
 @test "_infer_agent_from_path: unknown extension returns default via case fallback" {
 	run _infer_agent_from_path "some/config.nonexistent"
 	[ "$status" -eq 0 ] || return 1
