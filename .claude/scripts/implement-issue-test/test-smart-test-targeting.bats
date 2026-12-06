@@ -682,6 +682,16 @@ SHIM
     kill "$(< "$reached")" 2>/dev/null || true
     wait "$loop_pid" 2>/dev/null || true
 
+    # The stand-in must have seen both diffs (changed-test detection, then the
+    # related-tests diff); otherwise a skipped related diff would leave no
+    # temp file and pass this test vacuously.
+    local diff_call_count
+    diff_call_count=$(wc -l < "$TEST_TMP/diff-calls" 2>/dev/null || echo 0)
+    (( diff_call_count == 2 )) || {
+        echo "expected 2 --name-only diff calls, saw $diff_call_count" >&2
+        return 1
+    }
+
     local leaked
     leaked=$(find "$private_tmp" -name 'related-diff-err.*' 2>/dev/null)
     [[ -z "$leaked" ]] || {
