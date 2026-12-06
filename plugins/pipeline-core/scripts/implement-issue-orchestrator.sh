@@ -12896,16 +12896,17 @@ run_test_loop() {
         # the changed source files. A diff with no Jest-relevant source file
         # (config, YAML, .mjs) runs no Jest at all.
         local related_raw related_exit related_src="" related_file
-        local related_err_file related_err=""
-        related_err_file=$(mktemp "${TMPDIR:-/tmp}/related-diff-err.XXXXXX" \
-            2>/dev/null) || related_err_file=/dev/null
+        local related_err=""
         related_raw=$(timeout "$TEST_LOOP_GIT_TIMEOUT" git -C "$loop_dir" \
-            diff "$BASE_BRANCH"...HEAD --name-only 2>"$related_err_file")
+            diff "$BASE_BRANCH"...HEAD --name-only 2>/dev/null)
         related_exit=$?
-        if [[ "$related_err_file" != /dev/null ]]; then
-            related_err=$(tr '\n' ' ' < "$related_err_file")
+        if (( related_exit != 0 && related_exit != 124 )); then
+            # Failure path only: rerun to capture git's stderr, so the
+            # success path needs neither a temp file nor a second diff.
+            related_err=$(timeout "$TEST_LOOP_GIT_TIMEOUT" git -C "$loop_dir" \
+                diff "$BASE_BRANCH"...HEAD --name-only 2>&1 >/dev/null)
+            related_err=$(tr '\n' ' ' <<< "$related_err")
             related_err="${related_err% }"
-            rm -f "$related_err_file"
         fi
         if (( related_exit != 0 )); then
             if (( related_exit == 124 )); then

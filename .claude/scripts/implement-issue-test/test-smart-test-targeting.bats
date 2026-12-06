@@ -612,6 +612,94 @@ test('adds', () => expect(add(2, 3)).toBe(5));" > math.test.ts
         grep -qiE "WARN.*git diff failed.*unknown revision.*--changedSince fallback" "$LOG_FILE"
 }
 
+@test "run_test_loop leaves no related-diff-err file in TMPDIR when SIGTERMed during the related-tests git diff" {
+    cd "$TEST_TMP/repo"
+    git checkout -q -b feature-ts-sigterm
+
+    echo "export const div = (a, b) => a / b;" > div.ts
+    git add div.ts
+    git commit -q -m "add ts"
+
+    local real_git
+    real_git=$(command -v git)
+    local shim_dir="$TEST_TMP/sigterm-bin"
+    local private_tmp="$TEST_TMP/sigterm-tmp"
+    local reached="$TEST_TMP/related-diff-reached"
+    mkdir -p "$shim_dir" "$private_tmp"
+
+    # git shim: the related-tests diff (BASE...HEAD --name-only) announces
+    # itself and then hangs, so SIGTERM lands while that diff is in flight.
+    # Every other git invocation passes through to the real git.
+    cat > "$shim_dir/git" <<SHIM
+#!/bin/bash
+args=" \$* "
+if [[ "\$args" == *" diff "* && "\$args" == *"...HEAD"* && "\$args" == *" --name-only "* ]]; then
+    # The first such call is the changed-test-file detection; the second is
+    # the related-tests diff under test.
+    echo x >> "$TEST_TMP/diff-calls"
+    if (( \$(wc -l < "$TEST_TMP/diff-calls") >= 2 )); then
+        echo \$\$ > "$reached"
+        exec sleep 30
+    fi
+fi
+exec "$real_git" "\$@"
+SHIM
+    chmod +x "$shim_dir/git"
+
+    run_stage() { echo '{"result":"passed","summary":"ok","validation_result":"passed","validation_summary":"ok"}'; }
+    export -f run_stage
+    comment_issue() { :; }
+    export -f comment_issue
+
+    (
+        export PATH="$shim_dir:$PATH"
+        export TMPDIR="$private_tmp"
+        run_test_loop "$TEST_TMP/repo" "feature-ts-sigterm" "" "typescript" \
+            >/dev/null 2>&1
+    ) &
+    local loop_pid=$!
+
+    local i
+    for (( i = 0; i < 100; i++ )); do
+        [[ -e "$reached" ]] && break
+        sleep 0.1
+    done
+    [[ -e "$reached" ]] || {
+        kill -KILL "$loop_pid" 2>/dev/null || true
+        echo "related-tests git diff was never reached" >&2
+        return 1
+    }
+
+    kill -TERM "$loop_pid" 2>/dev/null || true
+    # A shell defers or ignores TERM while its foreground child runs, so give
+    # it a moment to die, then force it: the assertion is about what the loop
+    # leaves behind when it is cut off mid-diff, not about how it exits.
+    for (( i = 0; i < 10; i++ )); do
+        kill -0 "$loop_pid" 2>/dev/null || break
+        sleep 0.1
+    done
+    kill -KILL "$loop_pid" 2>/dev/null || true
+    kill "$(< "$reached")" 2>/dev/null || true
+    wait "$loop_pid" 2>/dev/null || true
+
+    # The stand-in must have seen both diffs (changed-test detection, then the
+    # related-tests diff); otherwise a skipped related diff would leave no
+    # temp file and pass this test vacuously.
+    local diff_call_count
+    diff_call_count=$(wc -l < "$TEST_TMP/diff-calls" 2>/dev/null || echo 0)
+    (( diff_call_count == 2 )) || {
+        echo "expected 2 --name-only diff calls, saw $diff_call_count" >&2
+        return 1
+    }
+
+    local leaked
+    leaked=$(find "$private_tmp" -name 'related-diff-err.*' 2>/dev/null)
+    [[ -z "$leaked" ]] || {
+        echo "stderr temp file leaked: $leaked" >&2
+        return 1
+    }
+}
+
 @test "run_test_loop excludes integration test files from explicit jest list" {
     cd "$TEST_TMP/repo"
     git checkout -q -b feature-ts-integration
