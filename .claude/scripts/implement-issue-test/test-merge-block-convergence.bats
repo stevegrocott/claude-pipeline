@@ -1335,3 +1335,11 @@ run_deferred_ci_block() {
 	run extract_deferred_ci_block "$f"
 	[ "$status" -eq 99 ]
 }
+
+@test "extract_deferred_ci_block returns 99 with empty output for an empty file" {
+	local f="$BATS_TEST_TMPDIR/empty.sh"
+	: > "$f"
+	run extract_deferred_ci_block "$f"
+	[ "$status" -eq 99 ]
+	[ -z "$output" ]
+}
