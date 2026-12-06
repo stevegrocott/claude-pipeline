@@ -648,7 +648,7 @@ test('adds', () => expect(add(2, 3)).toBe(5));" > math.test.ts
     run_test_loop "$TEST_TMP/repo" "feature-ts-bad-base" "" "typescript" || true
 
     local step1_cmd
-    step1_cmd=$(grep -A2 "^STEP 1 — TEST EXECUTION" "$prompt_file" | sed -n '3p')
+    step1_cmd=$(_step1_command "$prompt_file") || fail "no STEP 1 command in prompt"
     [[ "$step1_cmd" == "cd $TEST_TMP/repo && npx jest --passWithNoTests --changedSince=no-such-ref-1420" ]] || {
         echo "unexpected STEP 1 command: $step1_cmd" >&2
         return 1
@@ -3410,9 +3410,13 @@ _assert_e2e_verify_runs_for_scope() {
     local captured
     captured=$(< "$prompt_file")
     # STEP 1 (Jest) should NOT contain run-tests.sh or bats
-    local step1_cmd
-    step1_cmd=$(echo "$captured" | grep -A1 "STEP 1 —" | grep -v "STEP 1" || true)
-    [[ "$step1_cmd" != *"run-tests.sh"* ]] || [[ "$step1_cmd" != *"bats"* ]]
+    local step1_cmd step1_body
+    step1_cmd=$(_step1_command "$prompt_file") || fail "no STEP 1 command in prompt"
+    [[ "$step1_cmd" == *"npx jest"* ]] || fail "STEP 1 is not Jest: $step1_cmd"
+    # Strip the "cd <tmp>/repo && " prefix: the temp dir name may contain "bats".
+    step1_body="${step1_cmd#*&& }"
+    [[ "$step1_body" != *"run-tests.sh"* && "$step1_body" != *"bats"* ]] || fail \
+        "BATS leaked into STEP 1: $step1_cmd"
     # But BATS should appear as STEP 1c (informational)
     [[ "$captured" == *"STEP 1c"* ]]
     [[ "$captured" == *"informational only"* ]]
@@ -4483,9 +4487,9 @@ _assert_prompt_runs_unit_cmd() {
     [ "$exit_status" -eq 0 ] || fail "run_test_loop should exit 0, got $exit_status"
 
     local cmd
-    cmd=$(grep -o 'npx jest --passWithNoTests --findRelatedTests[^`]*' \
-        "$prompt_file" | head -1)
-    [[ -n "$cmd" ]] || fail "no findRelatedTests command in prompt"
+    cmd=$(_step1_command "$prompt_file") || fail "no STEP 1 command in prompt"
+    [[ "$cmd" == *"npx jest --passWithNoTests --findRelatedTests"* ]] || fail \
+        "no findRelatedTests command in STEP 1: $cmd"
     for f in a.mjs b.cjs c.mts d.cts; do
         [[ "$cmd" == *"$f"* ]] || fail "$f missing from: $cmd"
     done
@@ -4565,9 +4569,9 @@ _assert_prompt_runs_unit_cmd() {
     [ "$exit_status" -eq 0 ] || fail "run_test_loop should exit 0, got $exit_status"
 
     local cmd
-    cmd=$(grep -o 'npx jest --passWithNoTests --findRelatedTests[^`]*' \
-        "$prompt_file" | head -1)
-    [[ -n "$cmd" ]] || fail "no findRelatedTests command in prompt"
+    cmd=$(_step1_command "$prompt_file") || fail "no STEP 1 command in prompt"
+    [[ "$cmd" == *"npx jest --passWithNoTests --findRelatedTests"* ]] || fail \
+        "no findRelatedTests command in STEP 1: $cmd"
     local expected
     expected="--findRelatedTests $(printf '%q' 'src dir/my file.ts')"
     [[ "$cmd" == *"$expected"* ]] || fail \
