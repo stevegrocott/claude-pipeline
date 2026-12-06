@@ -6567,7 +6567,7 @@ _infer_agent_from_path() {
 		sh|bats|bash)
 			candidate="bash-script-craftsman"
 			;;
-		ts|tsx|js|jsx|mjs|cjs)
+		ts|tsx|js|jsx|mjs|cjs|mts|cts)
 			# Disambiguate frontend vs backend via FRONTEND_PATH_PATTERNS.
 			#   Patterns set + path matches  → frontend specialist
 			#   Patterns set + no match      → backend specialist
