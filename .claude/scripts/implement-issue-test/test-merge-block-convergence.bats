@@ -1343,3 +1343,11 @@ run_deferred_ci_block() {
 	[ "$status" -eq 99 ]
 	[ -z "$output" ]
 }
+
+@test "extract_deferred_ci_block returns 99 for a non-empty file with no _bats_ci_deferred anchor" {
+	local f="$BATS_TEST_TMPDIR/noanchor.sh"
+	printf 'if x; then\n  :\nelif y; then\n  log "Skipping deferred BATS CI check"\nelse\n  _verify_deferred_bats_via_ci\nfi\n# MERGE GATE\n' > "$f"
+	run extract_deferred_ci_block "$f"
+	[ "$status" -eq 99 ]
+	[ -z "$output" ]
+}
