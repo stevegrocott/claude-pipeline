@@ -671,6 +671,13 @@ test('adds', () => expect(add(2, 3)).toBe(5));" > math.test.ts
 # call number (e.g. `2) exit 128 ;;`); pass "" for no failing arm, so every
 # call passes through to real git. Sets RERUN_CALLS (call-count file) and
 # RERUN_PROMPT (captured test-stage prompt). Not a test.
+#
+# Side effects on the caller's shell, none of which are restored:
+#   exported env vars:  PATH (shim dir prepended), BASE_BRANCH,
+#                       TEST_LOOP_GIT_TIMEOUT, prompt_file
+#   exported functions: run_stage, comment_issue (stubs)
+# It also leaves the shell in $TEST_TMP/repo. The tests rely on per-test bats
+# isolation (each @test runs in its own process) to undo these.
 _run_rerun_scenario() {
     local label="$1" arms="$2"
 
@@ -720,7 +727,7 @@ SHIM
     export -f comment_issue
 
     export BASE_BRANCH="main"
-    export TEST_LOOP_GIT_TIMEOUT=1
+    export TEST_LOOP_GIT_TIMEOUT=2
     export PATH="$shim_dir:$PATH"
 
     # Exit status is not under test here; the prompt and log are.
