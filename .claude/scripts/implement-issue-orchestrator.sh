@@ -2618,7 +2618,7 @@ persist_merge_blocked_reason() {
 
 # ---------------------------------------------------------------------------
 # persist_merge_block_kind <kind>
-# Persist WHY the merge was blocked (convergence | partial | e2e | manual) into
+# Persist WHY the merge was blocked (ac | convergence | partial | e2e | manual) into
 # status.json so the batch orchestrator, which reads the per-issue status file,
 # can tell a PR held by configuration from an incidental block (issue #1006).
 # ---------------------------------------------------------------------------
@@ -6842,6 +6842,10 @@ _pr_review_add_unmet_issues() {
 # acceptance criterion unverified. No code change can fix that, so it holds
 # the merge instead of going back through the fix loop.
 #
+# The reason and the gate report are also kept in .unverified_ac: the merge gate
+# lists the criteria from the report, and blocks on the reason even when an
+# earlier writer owns .merge_blocked_reason and that gate has been overridden.
+#
 # Globals:
 #   BASE_BRANCH
 #   STATUS_FILE
@@ -6867,8 +6871,32 @@ _pr_review_persist_unverified_ac() {
 	# that a fix commit has made stale, or the merge gate clears it later and
 	# this block is lost with it.
 	revalidate_partial_block_against_branch "$BASE_BRANCH"
-	persist_merge_blocked_reason \
-		"Unverified acceptance criteria: ${indices:-unknown} (positions in the issue's Acceptance Criteria list)."
+	local reason="Unverified acceptance criteria: ${indices:-unknown} (positions in the issue's Acceptance Criteria list)."
+	persist_merge_blocked_reason "$reason"
+	[[ -f "$STATUS_FILE" ]] || return 0
+	status_json_write --arg reason "$reason" --arg report "$report" \
+		'.unverified_ac = {reason: $reason, report: $report}'
+	sync_status_to_log
+}
+
+# Lists the criteria of a gate report for the merge-block comments, one bullet
+# per criterion with its verdict and the reviewer's evidence string.
+#
+# Arguments:
+#   $1 - output of _pr_review_ac_gate
+# Outputs:
+#   Markdown bullets on stdout; nothing when the report has no rows
+#
+_format_unverified_ac_details() {
+	local index verdict criterion evidence
+
+	while IFS=$'\t' read -r index verdict criterion evidence; do
+		# Line 1 of a report is the decision and has no verdict column.
+		[[ -n "$verdict" ]] || continue
+		# %b undoes the gate's @tsv escaping.
+		printf -- '- Criterion %s (%s): %b — evidence: %b\n' \
+			"$index" "$verdict" "$criterion" "$evidence"
+	done <<< "$1"
 }
 
 #
@@ -17199,7 +17227,8 @@ $pr_creation_skill}"
         # run left behind for them is stale (issue #1336).
         status_json_write 'if (.merge_blocked_reason // ""
                 | startswith("Unverified acceptance criteria:"))
-            then .merge_blocked_reason = null else . end'
+            then .merge_blocked_reason = null else . end
+            | del(.unverified_ac)'
         sync_status_to_log
 
         # Resume safety (issue #651): pr_review_iterations persists in the
@@ -17832,7 +17861,7 @@ $(completion_footer)"
         # DEGRADED_STAGES array.  Override with BLOCK_MERGE_ON_CONVERGENCE_FAILURE=0.
         # ---------------------------------------------------------------------
         local merge_blocked_reason=""
-        local merge_block_kind=""   # "convergence" | "partial" | "e2e" | "manual"
+        local merge_block_kind=""   # "ac" | "convergence" | "partial" | "e2e" | "manual"
 
         # Operator gate. REQUIRE_MANUAL_MERGE=1 in the consumer's platform.sh
         # holds every PR open for a human instead of merging it.
@@ -17853,6 +17882,26 @@ $(completion_footer)"
         _persisted=$(jq -r '.merge_blocked_reason // empty' \
             "$STATUS_FILE" 2>/dev/null || printf '')
 
+        # Acceptance-criteria gate (issue #1336) — the PR review approved but
+        # left a criterion unverified.  Override:
+        # BLOCK_MERGE_ON_UNVERIFIED_AC=0, which also clears the persisted
+        # reason so a later process-pr run does not honour it.  A manual hold
+        # keeps its kind (the batch acts on it) and gains the AC reason.
+        if [[ "${BLOCK_MERGE_ON_UNVERIFIED_AC:-1}" == "0" ]]; then
+            log "BLOCK_MERGE_ON_UNVERIFIED_AC=0 — skipping acceptance-criteria merge-block check"
+            status_json_write 'if (.merge_blocked_reason // ""
+                    | startswith("Unverified acceptance criteria:"))
+                then .merge_blocked_reason = null else . end'
+            sync_status_to_log
+        elif [[ "$_persisted" == "Unverified acceptance criteria:"* ]]; then
+            if [[ "$merge_block_kind" == "manual" ]]; then
+                merge_blocked_reason+=" $_persisted"
+            else
+                merge_blocked_reason="$_persisted"
+                merge_block_kind="ac"
+            fi
+        fi
+
         # Gate A — quality-loop convergence failure.  Override:
         # BLOCK_MERGE_ON_CONVERGENCE_FAILURE=0.  A convergence reason may be
         # persisted in status.json (so a standalone process-pr honours it) or
@@ -17862,10 +17911,11 @@ $(completion_footer)"
         if [[ "${BLOCK_MERGE_ON_CONVERGENCE_FAILURE:-1}" == "0" ]]; then
             log "BLOCK_MERGE_ON_CONVERGENCE_FAILURE=0 — skipping merge-block check"
         else
-            if [[ -n "$_persisted" && "$_persisted" != "Partial implementation:"* ]]; then
+            if [[ -n "$_persisted" && "$_persisted" != "Partial implementation:"* \
+                && "$_persisted" != "Unverified acceptance criteria:"* ]]; then
                 merge_blocked_reason="$_persisted"
                 merge_block_kind="convergence"
-            else
+            elif [[ "$merge_block_kind" != "ac" ]]; then
                 local _ds
                 for _ds in "${DEGRADED_STAGES[@]+"${DEGRADED_STAGES[@]}"}"; do
                     case "$_ds" in
@@ -17961,12 +18011,64 @@ $(completion_footer)"
             fi
         fi
 
+        # An unverified criterion still holds the PR when another reason owned
+        # .merge_blocked_reason and that gate was overridden (issue #1336).
+        if [[ -z "$merge_blocked_reason" \
+            && "${BLOCK_MERGE_ON_UNVERIFIED_AC:-1}" != "0" ]]; then
+            merge_blocked_reason=$(jq -r '.unverified_ac.reason // empty' \
+                "$STATUS_FILE" 2>/dev/null || printf '')
+            if [[ -n "$merge_blocked_reason" ]]; then
+                merge_block_kind="ac"
+                persist_merge_blocked_reason "$merge_blocked_reason"
+            fi
+        fi
+
         log "merge_pr: merge_blocked_reason check done — blocked='${merge_blocked_reason:-<none>}' kind='${merge_block_kind:-none}'"
 
         if [[ -n "$merge_blocked_reason" ]]; then
             persist_merge_block_kind "$merge_block_kind"
             local _task_summary_line
             _task_summary_line=$(_format_task_summary_line)
+
+            # Unverified acceptance criteria (issue #1336): no code change can
+            # settle them, so the PR is left open for a human.
+            if [[ "$merge_block_kind" == "ac" ]]; then
+                log_warn "Merge blocked for PR #$pr_number: unverified acceptance criteria"
+                local _ac_details
+                _ac_details=$(_format_unverified_ac_details \
+                    "$(jq -r '.unverified_ac.report // empty' "$STATUS_FILE" 2>/dev/null)")
+                local _ac_body="$merge_blocked_reason${_ac_details:+
+
+$_ac_details}${_task_summary_line:+
+
+$_task_summary_line}
+
+To resolve this, do one of the following:
+- Verify the named criteria and merge the PR by hand (a batch parks on the open PR and resumes when it merges).
+- Edit a criterion that cannot be satisfied, then re-run.
+- Re-run with \`BLOCK_MERGE_ON_UNVERIFIED_AC=0\` to merge anyway."
+                comment_pr "$pr_number" "Merge Blocked — Unverified Acceptance Criteria" \
+                    "🚫 Auto-merge was blocked because the PR review did not verify every acceptance criterion. This PR has been left **open**.
+
+$_ac_body" \
+                    "code-reviewer"
+                comment_issue "Merge: Blocked (Acceptance Criteria)" \
+                    "🚫 Merge of PR #$pr_number blocked — unverified acceptance criteria. PR left open for human review.
+
+$_ac_body" \
+                    "default"
+                set_final_state "merge_blocked"
+                cp "$STATUS_FILE" "$LOG_BASE/status.json"
+
+                log "=========================================="
+                log "Implement Issue Complete (merge blocked — acceptance criteria)"
+                log "=========================================="
+                log "Issue: #$ISSUE_NUMBER"
+                log "PR: #$pr_number"
+                log "Branch: $branch"
+                log "Status: merge_blocked"
+                exit 0
+            fi
 
             # E2E-verification block (issue #872): the PR adds or changes an
             # E2E spec that no run on this branch ever executed.  Same
