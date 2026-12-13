@@ -1352,3 +1352,60 @@ run_deferred_ci_block() {
 	[ "$status" -eq 99 ]
 	[ -z "$output" ]
 }
+
+# =============================================================================
+# FUNCTIONAL: persisted unverified-AC reason at the merge gate (issue #1336)
+# =============================================================================
+# Runs the REAL gate region of merge_pr (every gate, not only Gate A), so Gate
+# A claiming the persisted AC reason as its own turns these red.
+
+# Persist the AC reason with the real PR-review writer, then evaluate the
+# merge gates against it; prints "<kind>|<reason>" (both empty when merge is
+# allowed). Returns 99 when the gate region cannot be extracted.
+run_merge_gates_with_unverified_ac() {
+	local block
+	block=$(awk '
+		/local merge_blocked_reason=""/ { grab=1 }
+		/log "merge_pr: merge_blocked_reason check done/ { reached=1; exit }
+		grab { print }
+		END { if (!reached) exit 1 }
+	' "$ORCHESTRATOR_SCRIPT") || return 99
+	[[ "$block" == *'BLOCK_MERGE_ON_UNVERIFIED_AC'* \
+		&& "$block" == *'BLOCK_MERGE_ON_CONVERGENCE_FAILURE'* ]] || return 99
+
+	log() { :; }
+	log_warn() { :; }
+	# No E2E run is under test, so Gate C has nothing to report.
+	_e2e_verify_merge_block_reason() { return 1; }
+	_pr_review_persist_unverified_ac \
+		$'unverified\n2\tunverifiable\tSecond criterion\tneeds a deploy'
+
+	eval "_merge_gates() {
+		$block
+		printf '%s|%s' \"\$merge_block_kind\" \"\$merge_blocked_reason\"
+	}"
+	_merge_gates
+}
+
+@test "persisted unverified-AC reason blocks the merge with kind ac (#1336)" {
+	local reason="Unverified acceptance criteria: 2"
+	reason+=" (positions in the issue's Acceptance Criteria list)."
+	unset BLOCK_MERGE_ON_UNVERIFIED_AC BLOCK_MERGE_ON_CONVERGENCE_FAILURE
+
+	run run_merge_gates_with_unverified_ac
+
+	[ "$status" -eq 0 ]
+	[ "$output" = "ac|$reason" ]
+}
+
+@test "BLOCK_MERGE_ON_UNVERIFIED_AC=0 allows the merge and clears the persisted AC reason (#1336)" {
+	export BLOCK_MERGE_ON_UNVERIFIED_AC=0
+	unset BLOCK_MERGE_ON_CONVERGENCE_FAILURE
+
+	run run_merge_gates_with_unverified_ac
+
+	[ "$status" -eq 0 ]
+	[ "$output" = "|" ]
+	run jq -r '.merge_blocked_reason' "$STATUS_FILE"
+	[ "$output" = "null" ]
+}
