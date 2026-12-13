@@ -89,12 +89,10 @@ watch -n 5 'jq -c "{state,stage:.current_stage,task:.current_task,quality:.quali
 | validate-plan | default | verify referenced files/patterns still exist |
 | triage | default (Haiku) | classify route: `fast-path` (surgical, test-only) or `full` (default) — see handle-issues SKILL for the six criteria |
 | implement | per-task | execute each task from GH issue task list |
-| task-review | spec-reviewer | verify task achieved goal |
 | fix | per-task | address review findings |
 | test | default | run test suite |
 | review | code-reviewer | internal code review |
 | pr | default | create/update PR |
-| spec-review | spec-reviewer | verify PR achieves issue goals |
 | code-review | code-reviewer | final code quality check |
 | complete | default | post summary |
 
