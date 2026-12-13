@@ -6703,6 +6703,110 @@ _pr_review_requirements_block() {
 		"${diff_file:+ and the diff file \`$diff_file\`}"
 }
 
+# Lists the Acceptance Criteria bullets of a saved issue body, one per line, in
+# order, so that line N is criterion index N. A bullet is a "-", "*", "+" or
+# numbered item at the shallowest indent in the section; nested items and
+# fenced code are detail of a criterion, not criteria of their own.
+#
+# Arguments:
+#   $1 - path to the issue body markdown
+# Outputs:
+#   Bullet text (marker and checkbox removed) on stdout; nothing when none
+#
+_pr_review_ac_bullets() {
+	_extract_issue_section "$1" "Acceptance Criteria" | awk '
+		/^[[:space:]]*(```|~~~)/ { fence = !fence; next }
+		!fence && /^[[:space:]]*([-*+]|[0-9]+[.)])[[:space:]]+/ {
+			match($0, /^[[:space:]]*/)
+			indent[++n] = RLENGTH
+			if (n == 1 || RLENGTH < min) min = RLENGTH
+			sub(/^[[:space:]]*([-*+]|[0-9]+[.)])[[:space:]]+/, "")
+			sub(/^\[[ xX]\][[:space:]]*/, "")
+			text[n] = $0
+		}
+		END {
+			for (i = 1; i <= n; i++)
+				if (indent[i] == min) print text[i]
+		}
+	'
+}
+
+# Judges the per-criterion verdicts of a PR review against the issue's
+# Acceptance Criteria. Pure: it reads its arguments and changes nothing.
+#
+# Fails closed: an index with no usable verdict is unverified. That covers an
+# absent or malformed array, a stage output that is not JSON, an unknown
+# verdict and a "met" with blank evidence. The worst verdict wins when an index
+# repeats, and any "unmet" or "unverifiable" item counts whatever its index.
+#
+# Arguments:
+#   $1 - review stage result JSON (reads .output.criteria)
+#   $2 - path to the issue body markdown
+# Outputs:
+#   Line 1 is the decision:
+#     met        - every criterion is met
+#     unmet      - at least one criterion is unmet
+#     unverified - none unmet, at least one could not be verified
+#     none       - the body has no Acceptance Criteria bullets
+#   For unmet and unverified, one @tsv row follows per criterion that is not
+#   met: index, verdict (unmet, unverifiable or missing), criterion, evidence.
+#   No field is empty ("-" stands in), so IFS=$'\t' read keeps the columns.
+#
+_pr_review_ac_gate() {
+	local review_result="$1"
+	local body_file="$2"
+	local bullets criteria report
+
+	bullets=$(_pr_review_ac_bullets "$body_file" \
+		| jq -Rnc '[inputs]' 2>/dev/null)
+	if [[ -z "$bullets" || "$bullets" == "[]" ]]; then
+		printf 'none\n'
+		return 0
+	fi
+
+	criteria=$(printf '%s' "$review_result" \
+		| jq -c '.output.criteria | arrays' 2>/dev/null)
+
+	report=$(jq -rn \
+		--argjson bullets "$bullets" \
+		--argjson criteria "${criteria:-[]}" '
+		def text: if type == "string" and test("\\S") then . else "-" end;
+		def verdict:
+			if .verdict == "unmet" or .verdict == "unverifiable" then .verdict
+			elif .verdict == "met" and (.evidence | text) != "-" then "met"
+			else "missing" end;
+
+		[$criteria[] | objects
+			| {index, criterion, evidence, verdict: verdict}] as $items
+		| [range(1; ($bullets | length) + 1)] as $wanted
+		| ([$wanted[] as $i
+			| [$items[] | select(.index == $i)] as $found
+			| (first($found[] | select(.verdict == "unmet"))
+				// first($found[] | select(.verdict == "unverifiable"))
+				// first($found[] | select(.verdict == "met"))
+				// {index: $i, verdict: "missing"})]
+			+ [$items[]
+				| select(.verdict == "unmet" or .verdict == "unverifiable")
+				| select(.index as $i | any($wanted[]; . == $i) | not)])
+		| map(select(.verdict != "met")) as $open
+		| (if any($open[]; .verdict == "unmet") then "unmet"
+			elif ($open | length) > 0 then "unverified"
+			else "met" end),
+		($open[]
+			| .index as $i
+			| [
+				(if ($i | type) == "number" then $i else "-" end),
+				.verdict,
+				(if any($wanted[]; . == $i) then $bullets[$i - 1]
+					else .criterion end | text),
+				(.evidence | text)
+			] | @tsv)
+	' 2>/dev/null)
+
+	# A jq failure must not read as a pass.
+	printf '%s\n' "${report:-unverified}"
+}
+
 #
 # Parses task lines from a tasks section string into a JSON array.
 #
