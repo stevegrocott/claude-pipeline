@@ -2096,3 +2096,135 @@ _run_merge_gate() {
 	expect_glob "$result" "Implementation completed successfully" \
 		"summary must be untouched when status.json cannot be read"
 }
+
+# =============================================================================
+# ACCEPTANCE-CRITERIA GATE (issue #1336)
+# Every envelope is built by the shipped _emit_stage_result, the function
+# run_stage returns through, so the gate reads the shape it gets in a run:
+# the structured output sits under .output.
+# =============================================================================
+
+_seed_ac_body() {
+	AC_BODY="$TEST_TMP/issue-body.md"
+	cat > "$AC_BODY" <<'BODY'
+## Acceptance Criteria
+
+- The schema accepts the array
+- [ ] An unmet criterion rejects the approval
+- A full-file run passes three times
+
+## References
+
+- not a criterion
+BODY
+}
+
+# _ac_item <index> <verdict> [evidence]
+_ac_item() {
+	jq -nc --argjson i "$1" --arg v "$2" --arg e "${3-test.bats}" \
+		'{index: $i, criterion: "c\($i)", verdict: $v, evidence: $e}'
+}
+
+# _ac_envelope [criterion item...] -- with no items the array is absent
+_ac_envelope() {
+	local output='{"result":"approved","summary":"LGTM"}'
+	if (( $# > 0 )); then
+		output=$(printf '%s\n' "$@" \
+			| jq -sc --argjson o "$output" '$o + {criteria: .}')
+	fi
+	_emit_stage_result success "$output" raw '[]' sonnet null 10
+}
+
+# Runs the three steps the PR review loop takes on an approving review and
+# leaves the results in AC_REPORT and AC_RESULT.
+_apply_ac_gate() {
+	AC_REPORT=$(_pr_review_ac_gate "$1" "$AC_BODY")
+	AC_RESULT=$(_pr_review_add_unmet_issues "$1" "$AC_REPORT")
+	_pr_review_persist_unverified_ac "$AC_REPORT"
+}
+
+_blocked_reason() {
+	jq -r '.merge_blocked_reason // ""' "$STATUS_FILE"
+}
+
+# _assert_blocks <indices> <envelope>
+_assert_blocks() {
+	_apply_ac_gate "$2"
+	expect_ok "decision is unverified" \
+		test "${AC_REPORT%%$'\n'*}" = unverified
+	expect_ok "reason names indices $1" test "$(_blocked_reason)" = \
+		"Unverified acceptance criteria: $1 (positions in the issue's Acceptance Criteria list)."
+}
+
+@test "ac gate: every criterion met leaves the review and merge unblocked" {
+	_seed_ac_body
+	local envelope
+	envelope=$(_ac_envelope "$(_ac_item 1 met)" "$(_ac_item 2 met)" \
+		"$(_ac_item 3 met)")
+
+	_apply_ac_gate "$envelope"
+
+	expect_ok "decision is met" test "$AC_REPORT" = met
+	expect_ok "review result is unchanged" test "$AC_RESULT" = "$envelope"
+	expect_ok "no block reason" test -z "$(_blocked_reason)"
+	expect_ok "no unverified_ac record" \
+		jq -e '.unverified_ac == null' "$STATUS_FILE"
+}
+
+@test "ac gate: each unmet criterion adds one major issue" {
+	_seed_ac_body
+	_apply_ac_gate "$(_ac_envelope "$(_ac_item 1 unmet 'no field')" \
+		"$(_ac_item 2 met)" "$(_ac_item 3 unmet 'no run')")"
+
+	expect_ok "decision is unmet" test "${AC_REPORT%%$'\n'*}" = unmet
+	expect_ok "one major issue per unmet criterion, naming it" jq -e '
+		.output.issues
+		| length == 2
+		and all(.[]; .severity == "major")
+		and (.[0].description
+			| contains("criterion 1: The schema accepts the array"))
+		and (.[1].description
+			| contains("criterion 3: A full-file run passes three times"))
+	' <<< "$AC_RESULT"
+}
+
+@test "ac gate: an unverifiable criterion blocks the merge by index" {
+	_seed_ac_body
+	_assert_blocks 3 "$(_ac_envelope "$(_ac_item 1 met)" \
+		"$(_ac_item 2 met)" "$(_ac_item 3 unverifiable 'run it thrice')")"
+	expect_ok "unverifiable adds no issue for the fix loop" \
+		jq -e '(.output.issues // []) == []' <<< "$AC_RESULT"
+}
+
+@test "ac gate: an absent criteria array blocks on every index" {
+	_seed_ac_body
+	_assert_blocks "1, 2, 3" "$(_ac_envelope)"
+}
+
+@test "ac gate: a missing index blocks the merge" {
+	_seed_ac_body
+	_assert_blocks 2 \
+		"$(_ac_envelope "$(_ac_item 1 met)" "$(_ac_item 3 met)")"
+}
+
+@test "ac gate: met with blank evidence does not count as met" {
+	_seed_ac_body
+	_assert_blocks 1 "$(_ac_envelope "$(_ac_item 1 met ' ')" \
+		"$(_ac_item 2 met)" "$(_ac_item 3 met)")"
+}
+
+@test "ac gate: an envelope with null output blocks on every index" {
+	_seed_ac_body
+	_assert_blocks "1, 2, 3" "$(_emit_stage_result error null '' '[]' \
+		sonnet '"no_structured_output"' 10)"
+}
+
+@test "ac gate: a body with no Acceptance Criteria bullets is not blocked" {
+	_seed_ac_body
+	printf '## Acceptance Criteria\n\nNone listed.\n' > "$AC_BODY"
+
+	_apply_ac_gate "$(_ac_envelope)"
+
+	expect_ok "decision is none" test "$AC_REPORT" = none
+	expect_ok "no block reason" test -z "$(_blocked_reason)"
+}
