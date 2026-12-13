@@ -6807,6 +6807,70 @@ _pr_review_ac_gate() {
 	printf '%s\n' "${report:-unverified}"
 }
 
+# Adds one major issue per unmet criterion of a gate report to the review
+# result, so the major-issue override rejects the approval and the fix stage
+# receives the criterion as a finding.
+#
+# Arguments:
+#   $1 - review stage result JSON
+#   $2 - output of _pr_review_ac_gate
+# Outputs:
+#   The review result on stdout, unchanged when nothing is unmet
+#
+_pr_review_add_unmet_issues() {
+	local review_result="$1"
+	local report="$2"
+	local index verdict criterion evidence description updated
+
+	while IFS=$'\t' read -r index verdict criterion evidence; do
+		[[ "$verdict" == "unmet" ]] || continue
+		# %b undoes the gate's @tsv escaping.
+		printf -v description \
+			'Unmet acceptance criterion %s: %b (evidence: %b)' \
+			"$index" "$criterion" "$evidence"
+		updated=$(printf '%s' "$review_result" \
+			| jq -c --arg d "$description" '.output.issues =
+				((.output.issues // [])
+				+ [{severity: "major", description: $d}])') \
+			&& review_result="$updated"
+	done <<< "$report"
+
+	printf '%s' "$review_result"
+}
+
+# Persists the merge-block reason for an approving PR review that left an
+# acceptance criterion unverified. No code change can fix that, so it holds
+# the merge instead of going back through the fix loop.
+#
+# Globals:
+#   BASE_BRANCH
+#   STATUS_FILE
+# Arguments:
+#   $1 - output of _pr_review_ac_gate
+#
+_pr_review_persist_unverified_ac() {
+	local report="$1"
+	local decision="${report%%$'\n'*}"
+	local indices
+
+	[[ "$decision" == "unverified" || "$decision" == "unmet" ]] || return 0
+
+	indices=$(printf '%s\n' "$report" | awk -F '\t' '
+		NR > 1 && $1 ~ /^[0-9]+$/ && !seen[$1]++ {
+			printf "%s%s", sep, $1
+			sep = ", "
+		}')
+	log_warn "PR review left acceptance criteria unverified:" \
+		"${indices:-unknown} — blocking merge"
+
+	# The reason field is first-writer-wins: drop a partial-delivery reason
+	# that a fix commit has made stale, or the merge gate clears it later and
+	# this block is lost with it.
+	revalidate_partial_block_against_branch "$BASE_BRANCH"
+	persist_merge_blocked_reason \
+		"Unverified acceptance criteria: ${indices:-unknown} (positions in the issue's Acceptance Criteria list)."
+}
+
 #
 # Parses task lines from a tasks section string into a JSON array.
 #
@@ -17131,6 +17195,13 @@ $pr_creation_skill}"
         local -r pr_false_absence_max_retries=2
         local pr_false_absence_note=""
 
+        # This loop re-judges the acceptance criteria, so a block a crashed
+        # run left behind for them is stale (issue #1336).
+        status_json_write 'if (.merge_blocked_reason // ""
+                | startswith("Unverified acceptance criteria:"))
+            then .merge_blocked_reason = null else . end'
+        sync_status_to_log
+
         # Resume safety (issue #651): pr_review_iterations persists in the
         # status file across runs. If a prior run already exhausted the
         # max-iterations budget (and this run is resuming into an
@@ -17386,6 +17457,14 @@ Approve or request changes. Output a summary suitable for an issue comment."
             fi
         fi
 
+        # Acceptance-criteria verdicts (issue #1336). Each unmet criterion
+        # becomes a major issue, which the override below acts on.
+        local ac_gate_report
+        ac_gate_report=$(_pr_review_ac_gate "$review_result" \
+            "$LOG_BASE/context/issue-body.md")
+        review_result=$(_pr_review_add_unmet_issues \
+            "$review_result" "$ac_gate_report")
+
         # -------------------------------------------------------------------------
         # MAJOR-ISSUE OVERRIDE: If reviewer said "approved" but flagged major
         # issues, override to changes_requested.  This prevents the pipeline from
@@ -17418,6 +17497,7 @@ ${major_descriptions}"
         if [[ "$review_verdict" == "approved" ]]; then
             pr_approved=true
             log "PR approved on iteration $pr_iteration"
+            _pr_review_persist_unverified_ac "$ac_gate_report"
         else
             # Issue #839: a changes_requested verdict that cites a file as
             # missing/absent when that exact file is in this branch's diff
