@@ -866,6 +866,57 @@ _classify_false_absence() {
 	[[ "$src" == *'${pr_requirements_prompt}Part 1'* ]]
 }
 
+@test "PR review prompt demands one criteria verdict per top-level AC bullet (issue #1336)" {
+	printf '%s\n' '## Acceptance Criteria' '- [ ] first' '  - nested detail' \
+		'- [ ] second' > "$TEST_TMP/body.md"
+	run _pr_review_requirements_block "$TEST_TMP/body.md"
+	[ "$status" -eq 0 ]
+	[[ "$output" == *'MUST include a `criteria` array with exactly 2 item(s)'* ]] \
+		|| fail "prompt does not demand the criteria array: $output"
+	local field
+	for field in index criterion verdict evidence met unmet unverifiable; do
+		[[ "$output" == *"\`$field\`"* ]] || fail "prompt omits '$field'"
+	done
+}
+
+@test "PR review prompt demands no criteria array without AC bullets (issue #1336)" {
+	printf '%s\n' '## Acceptance Criteria' 'prose only' > "$TEST_TMP/body.md"
+	run _pr_review_requirements_block "$TEST_TMP/body.md"
+	[ "$status" -eq 0 ]
+	[[ "$output" != *'`criteria` array'* ]]
+}
+
+@test "PR review loop runs the AC gate on the review result (issue #1336)" {
+	# main()'s own lines between the verdict and the major-issue override,
+	# so the test executes the production calls.
+	local block
+	block=$(declare -f main | awk '
+		/local ac_gate_report;/ { on = 1 }
+		on && /if \[\[ "?\$review_verdict"? == "approved" \]\]/ { exit }
+		on { print }')
+	[[ "$block" == *'_pr_review_ac_gate'* ]] || fail "loop never calls the gate"
+	eval "_loop_gate() {
+		local review_result=\$1
+		$block
+		printf '%s' \"\$review_result\"
+	}"
+	printf '%s\n' '## Acceptance Criteria' '- [ ] it works' \
+		> "$LOG_BASE/context/issue-body.md"
+	run _loop_gate '{"output":{"result":"approved","issues":[],"criteria":[
+		{"index":1,"criterion":"it works","verdict":"unmet","evidence":"no"}]}}'
+	[ "$status" -eq 0 ]
+	[ "$(jq '[.output.issues[] | select(.severity == "major")] | length' \
+		<<< "$output")" = "1" ] || fail "no major issue added: $output"
+}
+
+@test "PR review loop persists unverified criteria on approval (issue #1336)" {
+	local src
+	src=$(declare -f main)
+	grep -A1 'log "PR approved on iteration' <<< "$src" \
+		| grep -qF '_pr_review_persist_unverified_ac "$ac_gate_report"' \
+		|| fail "approval does not persist the gate report"
+}
+
 # Runs main()'s real diff-cap validation (extracted from the function text, so
 # the test executes production code) and prints the cap it settles on.
 _pr_diff_cap() {
