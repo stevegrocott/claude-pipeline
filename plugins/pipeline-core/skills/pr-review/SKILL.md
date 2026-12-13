@@ -17,6 +17,9 @@ outputs:
   - name: issues
     type: array
     description: List of findings with severity (major or minor) and supporting evidence from the diff
+  - name: criteria
+    type: array
+    description: One entry per top-level Acceptance Criteria bullet — index, criterion, verdict (met, unmet or unverifiable) and evidence. See Criteria Output
 side_effects: []
 composes: []
 failure_modes:
@@ -47,7 +50,7 @@ Review a pull request diff against the issue requirements. Produce a verdict (ap
 2. Read the criteria from the prompt's Issue Requirements section (fetch the issue only if absent)
 3. Spec review: Does the diff achieve the issue goals? Flag scope creep.
 4. Code review: Check the diff for quality issues (see checklist)
-5. Return structured verdict with evidence
+5. Return structured verdict with evidence, plus the criteria array (see Criteria Output)
 ```
 
 **Target: 3-5 turns maximum.** Turn 1: read the saved full diff if the prompt names one. Turns 2-4: analyze and respond.
@@ -61,6 +64,30 @@ Review a pull request diff against the issue requirements. Produce a verdict (ap
 | Scope creep | Are there changes unrelated to the issue? Flag as major if they introduce risk |
 | Unrequested UI | Does the diff add a user-visible element (button, link, banner, field, menu item, label) the issue did not ask for? This is a **major** issue → `changes_requested`. Example: a fix for a failing E2E spec adds a "Reset" button so the spec can click it — remove the button and adjust the spec instead |
 | Missing files | Does the issue mention files that don't appear in the diff? |
+
+## Criteria Output
+
+When the issue has Acceptance Criteria bullets, return a `criteria` array with exactly one item per top-level bullet. Nested bullets are part of their parent.
+
+| Field | Content |
+|---|---|
+| `index` | 1-based position of the bullet in the Acceptance Criteria section |
+| `criterion` | The bullet text |
+| `verdict` | `met`, `unmet` or `unverifiable` |
+| `evidence` | Required for every verdict (see below) |
+
+| Verdict | Meaning | `evidence` holds | What the orchestrator does |
+|---|---|---|---|
+| `met` | The change satisfies the criterion | The file, test or prior merged PR that satisfies it | Nothing |
+| `unmet` | The change contradicts or lacks it | What is wrong or absent | Adds a major issue, turning `approved` into `changes_requested` |
+| `unverifiable` | No reading of the diff could decide it (live deploy, measured run, repeated runs) | What would verify it | If the review approves, blocks the merge and leaves the PR open for a human |
+
+- **Never mark a criterion `met` on trust.** A `met` with blank evidence, a missing index or an absent array counts as unverified and blocks the merge.
+- **`unverifiable` is not a code finding.** No code change can fix it, so do not raise a major issue or return `changes_requested` for it alone.
+- **`unverifiable` is not "hard to check".** If the diff (or the saved full-diff file) can decide the criterion, decide it: `met` or `unmet`.
+- **Overrides:** a repo owner can set `BLOCK_MERGE_ON_UNVERIFIED_AC=0` to merge despite unverified criteria. It does not change which verdict you should give.
+
+An issue with no Acceptance Criteria bullets needs no `criteria` array and is not blocked.
 
 ## Multi-PR Issues
 
