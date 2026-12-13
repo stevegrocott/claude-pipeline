@@ -15,7 +15,20 @@
         }
       }
     },
-    "summary": {"type": "string"}
+    "summary": {"type": "string"},
+    "criteria": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "index": {"type": "integer", "minimum": 1},
+          "criterion": {"type": "string"},
+          "verdict": {"enum": ["met", "unmet", "unverifiable"]},
+          "evidence": {"type": "string"}
+        },
+        "required": ["index", "criterion", "verdict", "evidence"]
+      }
+    }
   },
   "required": ["result", "summary"],
   "additionalProperties": false

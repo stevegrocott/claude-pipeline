@@ -2618,7 +2618,7 @@ persist_merge_blocked_reason() {
 
 # ---------------------------------------------------------------------------
 # persist_merge_block_kind <kind>
-# Persist WHY the merge was blocked (convergence | partial | e2e | manual) into
+# Persist WHY the merge was blocked (ac | convergence | partial | e2e | manual) into
 # status.json so the batch orchestrator, which reads the per-issue status file,
 # can tell a PR held by configuration from an incidental block (issue #1006).
 # ---------------------------------------------------------------------------
@@ -6679,7 +6679,11 @@ build_acceptance_criteria_block() {
 # issue's "Implementation Tasks" and "Acceptance Criteria" sections (read from
 # the parse stage's context/issue-body.md) and states that the local working
 # tree, not the remote branch, is the change under review. A missing file or
-# section is reported in the block and never fatal.
+# section is reported in the block and never fatal. When the section has
+# bullets, the block also demands one "criteria" verdict per bullet, which
+# _pr_review_ac_gate reads (issue #1336). The schema leaves "criteria"
+# optional because the task-level review shares it, so this prompt is what
+# asks the PR reviewer for it.
 #
 # Arguments:
 #   $1 - path to the issue body markdown
@@ -6690,7 +6694,7 @@ build_acceptance_criteria_block() {
 _pr_review_requirements_block() {
 	local body_file="$1"
 	local diff_file="${2:-}"
-	local tasks criteria
+	local tasks criteria count
 	local missing="(not available: the section is missing from the issue body or the body file was not found)"
 	tasks=$(_extract_issue_section "$body_file" "Implementation Tasks")
 	criteria=$(_extract_issue_section "$body_file" "Acceptance Criteria")
@@ -6699,8 +6703,214 @@ _pr_review_requirements_block() {
 	printf '\n## Issue Requirements\n\n### Implementation Tasks\n\n%s\n\n' "$tasks"
 	printf '### Acceptance Criteria\n\n%s\n\n' "$criteria"
 	printf 'Check each acceptance criterion against the change, and list any criterion you could not verify.\n\n'
+	count=$(_pr_review_ac_bullets "$body_file" | awk 'END { print NR }')
+	if (( count > 0 )); then
+		printf 'MANDATORY: your structured output MUST include a `criteria` array with exactly %s item(s), one for each top-level bullet of the Acceptance Criteria section above. Nested bullets are part of their parent. A missing array or item blocks the merge. Each item has:\n' \
+			"$count"
+		printf -- '- `index`: the 1-based position of the bullet in that section (1 to %s)\n' \
+			"$count"
+		printf -- '- `criterion`: the bullet text\n'
+		printf -- '- `verdict`: `met`, `unmet` (the change contradicts or lacks it) or `unverifiable` (no reading of the diff could decide it, for example it needs a live deploy, a measured run or repeated runs)\n'
+		printf -- '- `evidence`: for `met`, the file, test or prior merged PR that satisfies it; for `unmet`, what is wrong or absent; for `unverifiable`, what would verify it\n\n'
+	fi
 	printf 'Source of truth: the change under review is the local working tree%s. The remote branch may be behind the local commits; do NOT read the remote branch or fetch file contents from it.\n\n' \
 		"${diff_file:+ and the diff file \`$diff_file\`}"
+}
+
+# Lists the Acceptance Criteria bullets of a saved issue body, one per line, in
+# order, so that line N is criterion index N. A bullet is a "-", "*", "+" or
+# numbered item at the shallowest indent in the section; nested items and
+# fenced code are detail of a criterion, not criteria of their own.
+#
+# Arguments:
+#   $1 - path to the issue body markdown
+# Outputs:
+#   Bullet text (marker and checkbox removed) on stdout; nothing when none
+#
+_pr_review_ac_bullets() {
+	_extract_issue_section "$1" "Acceptance Criteria" | awk '
+		/^[[:space:]]*(```|~~~)/ { fence = !fence; next }
+		!fence && /^[[:space:]]*([-*+]|[0-9]+[.)])[[:space:]]+/ {
+			match($0, /^[[:space:]]*/)
+			indent[++n] = RLENGTH
+			if (n == 1 || RLENGTH < min) min = RLENGTH
+			sub(/^[[:space:]]*([-*+]|[0-9]+[.)])[[:space:]]+/, "")
+			sub(/^\[[ xX]\][[:space:]]*/, "")
+			text[n] = $0
+		}
+		END {
+			for (i = 1; i <= n; i++)
+				if (indent[i] == min) print text[i]
+		}
+	'
+}
+
+# Judges the per-criterion verdicts of a PR review against the issue's
+# Acceptance Criteria. Pure: it reads its arguments and changes nothing.
+#
+# Fails closed: an index with no usable verdict is unverified. That covers an
+# absent or malformed array, a stage output that is not JSON, an unknown
+# verdict and a "met" with blank evidence. The worst verdict wins when an index
+# repeats, and any "unmet" or "unverifiable" item counts whatever its index.
+#
+# Arguments:
+#   $1 - review stage result JSON (reads .output.criteria)
+#   $2 - path to the issue body markdown
+# Outputs:
+#   Line 1 is the decision:
+#     met        - every criterion is met
+#     unmet      - at least one criterion is unmet
+#     unverified - none unmet, at least one could not be verified
+#     none       - the body has no Acceptance Criteria bullets
+#   For unmet and unverified, one @tsv row follows per criterion that is not
+#   met: index, verdict (unmet, unverifiable or missing), criterion, evidence.
+#   No field is empty ("-" stands in), so IFS=$'\t' read keeps the columns.
+#
+_pr_review_ac_gate() {
+	local review_result="$1"
+	local body_file="$2"
+	local bullets criteria report
+
+	bullets=$(_pr_review_ac_bullets "$body_file" \
+		| jq -Rnc '[inputs]' 2>/dev/null)
+	if [[ -z "$bullets" || "$bullets" == "[]" ]]; then
+		printf 'none\n'
+		return 0
+	fi
+
+	criteria=$(printf '%s' "$review_result" \
+		| jq -c '.output.criteria | arrays' 2>/dev/null)
+
+	report=$(jq -rn \
+		--argjson bullets "$bullets" \
+		--argjson criteria "${criteria:-[]}" '
+		def text: if type == "string" and test("\\S") then . else "-" end;
+		def verdict:
+			if .verdict == "unmet" or .verdict == "unverifiable" then .verdict
+			elif .verdict == "met" and (.evidence | text) != "-" then "met"
+			else "missing" end;
+
+		[$criteria[] | objects
+			| {index, criterion, evidence, verdict: verdict}] as $items
+		| [range(1; ($bullets | length) + 1)] as $wanted
+		| ([$wanted[] as $i
+			| [$items[] | select(.index == $i)] as $found
+			| (first($found[] | select(.verdict == "unmet"))
+				// first($found[] | select(.verdict == "unverifiable"))
+				// first($found[] | select(.verdict == "met"))
+				// {index: $i, verdict: "missing"})]
+			+ [$items[]
+				| select(.verdict == "unmet" or .verdict == "unverifiable")
+				| select(.index as $i | any($wanted[]; . == $i) | not)])
+		| map(select(.verdict != "met")) as $open
+		| (if any($open[]; .verdict == "unmet") then "unmet"
+			elif ($open | length) > 0 then "unverified"
+			else "met" end),
+		($open[]
+			| .index as $i
+			| [
+				(if ($i | type) == "number" then $i else "-" end),
+				.verdict,
+				(if any($wanted[]; . == $i) then $bullets[$i - 1]
+					else .criterion end | text),
+				(.evidence | text)
+			] | @tsv)
+	' 2>/dev/null)
+
+	# A jq failure must not read as a pass.
+	printf '%s\n' "${report:-unverified}"
+}
+
+# Adds one major issue per unmet criterion of a gate report to the review
+# result, so the major-issue override rejects the approval and the fix stage
+# receives the criterion as a finding.
+#
+# Arguments:
+#   $1 - review stage result JSON
+#   $2 - output of _pr_review_ac_gate
+# Outputs:
+#   The review result on stdout, unchanged when nothing is unmet
+#
+_pr_review_add_unmet_issues() {
+	local review_result="$1"
+	local report="$2"
+	local index verdict criterion evidence description updated
+
+	while IFS=$'\t' read -r index verdict criterion evidence; do
+		[[ "$verdict" == "unmet" ]] || continue
+		# %b undoes the gate's @tsv escaping.
+		printf -v description \
+			'Unmet acceptance criterion %s: %b (evidence: %b)' \
+			"$index" "$criterion" "$evidence"
+		updated=$(printf '%s' "$review_result" \
+			| jq -c --arg d "$description" '.output.issues =
+				((.output.issues // [])
+				+ [{severity: "major", description: $d}])') \
+			&& review_result="$updated"
+	done <<< "$report"
+
+	printf '%s' "$review_result"
+}
+
+# Persists the merge-block reason for an approving PR review that left an
+# acceptance criterion unverified. No code change can fix that, so it holds
+# the merge instead of going back through the fix loop.
+#
+# The reason and the gate report are also kept in .unverified_ac: the merge gate
+# lists the criteria from the report, and blocks on the reason even when an
+# earlier writer owns .merge_blocked_reason and that gate has been overridden.
+#
+# Globals:
+#   BASE_BRANCH
+#   STATUS_FILE
+# Arguments:
+#   $1 - output of _pr_review_ac_gate
+#
+_pr_review_persist_unverified_ac() {
+	local report="$1"
+	local decision="${report%%$'\n'*}"
+	local indices
+
+	[[ "$decision" == "unverified" || "$decision" == "unmet" ]] || return 0
+
+	indices=$(printf '%s\n' "$report" | awk -F '\t' '
+		NR > 1 && $1 ~ /^[0-9]+$/ && !seen[$1]++ {
+			printf "%s%s", sep, $1
+			sep = ", "
+		}')
+	log_warn "PR review left acceptance criteria unverified:" \
+		"${indices:-unknown} — blocking merge"
+
+	# The reason field is first-writer-wins: drop a partial-delivery reason
+	# that a fix commit has made stale, or the merge gate clears it later and
+	# this block is lost with it.
+	revalidate_partial_block_against_branch "$BASE_BRANCH"
+	local reason="Unverified acceptance criteria: ${indices:-unknown} (positions in the issue's Acceptance Criteria list)."
+	persist_merge_blocked_reason "$reason"
+	[[ -f "$STATUS_FILE" ]] || return 0
+	status_json_write --arg reason "$reason" --arg report "$report" \
+		'.unverified_ac = {reason: $reason, report: $report}'
+	sync_status_to_log
+}
+
+# Lists the criteria of a gate report for the merge-block comments, one bullet
+# per criterion with its verdict and the reviewer's evidence string.
+#
+# Arguments:
+#   $1 - output of _pr_review_ac_gate
+# Outputs:
+#   Markdown bullets on stdout; nothing when the report has no rows
+#
+_format_unverified_ac_details() {
+	local index verdict criterion evidence
+
+	while IFS=$'\t' read -r index verdict criterion evidence; do
+		# Line 1 of a report is the decision and has no verdict column.
+		[[ -n "$verdict" ]] || continue
+		# %b undoes the gate's @tsv escaping.
+		printf -- '- Criterion %s (%s): %b — evidence: %b\n' \
+			"$index" "$verdict" "$criterion" "$evidence"
+	done <<< "$1"
 }
 
 #
@@ -17027,6 +17237,14 @@ $pr_creation_skill}"
         local -r pr_false_absence_max_retries=2
         local pr_false_absence_note=""
 
+        # This loop re-judges the acceptance criteria, so a block a crashed
+        # run left behind for them is stale (issue #1336).
+        status_json_write 'if (.merge_blocked_reason // ""
+                | startswith("Unverified acceptance criteria:"))
+            then .merge_blocked_reason = null else . end
+            | del(.unverified_ac)'
+        sync_status_to_log
+
         # Resume safety (issue #651): pr_review_iterations persists in the
         # status file across runs. If a prior run already exhausted the
         # max-iterations budget (and this run is resuming into an
@@ -17282,6 +17500,14 @@ Approve or request changes. Output a summary suitable for an issue comment."
             fi
         fi
 
+        # Acceptance-criteria verdicts (issue #1336). Each unmet criterion
+        # becomes a major issue, which the override below acts on.
+        local ac_gate_report
+        ac_gate_report=$(_pr_review_ac_gate "$review_result" \
+            "$LOG_BASE/context/issue-body.md")
+        review_result=$(_pr_review_add_unmet_issues \
+            "$review_result" "$ac_gate_report")
+
         # -------------------------------------------------------------------------
         # MAJOR-ISSUE OVERRIDE: If reviewer said "approved" but flagged major
         # issues, override to changes_requested.  This prevents the pipeline from
@@ -17314,6 +17540,7 @@ ${major_descriptions}"
         if [[ "$review_verdict" == "approved" ]]; then
             pr_approved=true
             log "PR approved on iteration $pr_iteration"
+            _pr_review_persist_unverified_ac "$ac_gate_report"
         else
             # Issue #839: a changes_requested verdict that cites a file as
             # missing/absent when that exact file is in this branch's diff
@@ -17648,7 +17875,7 @@ $(completion_footer)"
         # DEGRADED_STAGES array.  Override with BLOCK_MERGE_ON_CONVERGENCE_FAILURE=0.
         # ---------------------------------------------------------------------
         local merge_blocked_reason=""
-        local merge_block_kind=""   # "convergence" | "partial" | "e2e" | "manual"
+        local merge_block_kind=""   # "ac" | "convergence" | "partial" | "e2e" | "manual"
 
         # Operator gate. REQUIRE_MANUAL_MERGE=1 in the consumer's platform.sh
         # holds every PR open for a human instead of merging it.
@@ -17669,6 +17896,26 @@ $(completion_footer)"
         _persisted=$(jq -r '.merge_blocked_reason // empty' \
             "$STATUS_FILE" 2>/dev/null || printf '')
 
+        # Acceptance-criteria gate (issue #1336) — the PR review approved but
+        # left a criterion unverified.  Override:
+        # BLOCK_MERGE_ON_UNVERIFIED_AC=0, which also clears the persisted
+        # reason so a later process-pr run does not honour it.  A manual hold
+        # keeps its kind (the batch acts on it) and gains the AC reason.
+        if [[ "${BLOCK_MERGE_ON_UNVERIFIED_AC:-1}" == "0" ]]; then
+            log "BLOCK_MERGE_ON_UNVERIFIED_AC=0 — skipping acceptance-criteria merge-block check"
+            status_json_write 'if (.merge_blocked_reason // ""
+                    | startswith("Unverified acceptance criteria:"))
+                then .merge_blocked_reason = null else . end'
+            sync_status_to_log
+        elif [[ "$_persisted" == "Unverified acceptance criteria:"* ]]; then
+            if [[ "$merge_block_kind" == "manual" ]]; then
+                merge_blocked_reason+=" $_persisted"
+            else
+                merge_blocked_reason="$_persisted"
+                merge_block_kind="ac"
+            fi
+        fi
+
         # Gate A — quality-loop convergence failure.  Override:
         # BLOCK_MERGE_ON_CONVERGENCE_FAILURE=0.  A convergence reason may be
         # persisted in status.json (so a standalone process-pr honours it) or
@@ -17678,10 +17925,11 @@ $(completion_footer)"
         if [[ "${BLOCK_MERGE_ON_CONVERGENCE_FAILURE:-1}" == "0" ]]; then
             log "BLOCK_MERGE_ON_CONVERGENCE_FAILURE=0 — skipping merge-block check"
         else
-            if [[ -n "$_persisted" && "$_persisted" != "Partial implementation:"* ]]; then
+            if [[ -n "$_persisted" && "$_persisted" != "Partial implementation:"* \
+                && "$_persisted" != "Unverified acceptance criteria:"* ]]; then
                 merge_blocked_reason="$_persisted"
                 merge_block_kind="convergence"
-            else
+            elif [[ "$merge_block_kind" != "ac" ]]; then
                 local _ds
                 for _ds in "${DEGRADED_STAGES[@]+"${DEGRADED_STAGES[@]}"}"; do
                     case "$_ds" in
@@ -17777,12 +18025,64 @@ $(completion_footer)"
             fi
         fi
 
+        # An unverified criterion still holds the PR when another reason owned
+        # .merge_blocked_reason and that gate was overridden (issue #1336).
+        if [[ -z "$merge_blocked_reason" \
+            && "${BLOCK_MERGE_ON_UNVERIFIED_AC:-1}" != "0" ]]; then
+            merge_blocked_reason=$(jq -r '.unverified_ac.reason // empty' \
+                "$STATUS_FILE" 2>/dev/null || printf '')
+            if [[ -n "$merge_blocked_reason" ]]; then
+                merge_block_kind="ac"
+                persist_merge_blocked_reason "$merge_blocked_reason"
+            fi
+        fi
+
         log "merge_pr: merge_blocked_reason check done — blocked='${merge_blocked_reason:-<none>}' kind='${merge_block_kind:-none}'"
 
         if [[ -n "$merge_blocked_reason" ]]; then
             persist_merge_block_kind "$merge_block_kind"
             local _task_summary_line
             _task_summary_line=$(_format_task_summary_line)
+
+            # Unverified acceptance criteria (issue #1336): no code change can
+            # settle them, so the PR is left open for a human.
+            if [[ "$merge_block_kind" == "ac" ]]; then
+                log_warn "Merge blocked for PR #$pr_number: unverified acceptance criteria"
+                local _ac_details
+                _ac_details=$(_format_unverified_ac_details \
+                    "$(jq -r '.unverified_ac.report // empty' "$STATUS_FILE" 2>/dev/null)")
+                local _ac_body="$merge_blocked_reason${_ac_details:+
+
+$_ac_details}${_task_summary_line:+
+
+$_task_summary_line}
+
+To resolve this, do one of the following:
+- Verify the named criteria and merge the PR by hand (a batch parks on the open PR and resumes when it merges).
+- Edit a criterion that cannot be satisfied, then re-run.
+- Re-run with \`BLOCK_MERGE_ON_UNVERIFIED_AC=0\` to merge anyway."
+                comment_pr "$pr_number" "Merge Blocked — Unverified Acceptance Criteria" \
+                    "🚫 Auto-merge was blocked because the PR review did not verify every acceptance criterion. This PR has been left **open**.
+
+$_ac_body" \
+                    "code-reviewer"
+                comment_issue "Merge: Blocked (Acceptance Criteria)" \
+                    "🚫 Merge of PR #$pr_number blocked — unverified acceptance criteria. PR left open for human review.
+
+$_ac_body" \
+                    "default"
+                set_final_state "merge_blocked"
+                cp "$STATUS_FILE" "$LOG_BASE/status.json"
+
+                log "=========================================="
+                log "Implement Issue Complete (merge blocked — acceptance criteria)"
+                log "=========================================="
+                log "Issue: #$ISSUE_NUMBER"
+                log "PR: #$pr_number"
+                log "Branch: $branch"
+                log "Status: merge_blocked"
+                exit 0
+            fi
 
             # E2E-verification block (issue #872): the PR adds or changes an
             # E2E spec that no run on this branch ever executed.  Same

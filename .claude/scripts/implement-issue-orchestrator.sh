@@ -6679,7 +6679,11 @@ build_acceptance_criteria_block() {
 # issue's "Implementation Tasks" and "Acceptance Criteria" sections (read from
 # the parse stage's context/issue-body.md) and states that the local working
 # tree, not the remote branch, is the change under review. A missing file or
-# section is reported in the block and never fatal.
+# section is reported in the block and never fatal. When the section has
+# bullets, the block also demands one "criteria" verdict per bullet, which
+# _pr_review_ac_gate reads (issue #1336). The schema leaves "criteria"
+# optional because the task-level review shares it, so this prompt is what
+# asks the PR reviewer for it.
 #
 # Arguments:
 #   $1 - path to the issue body markdown
@@ -6690,7 +6694,7 @@ build_acceptance_criteria_block() {
 _pr_review_requirements_block() {
 	local body_file="$1"
 	local diff_file="${2:-}"
-	local tasks criteria
+	local tasks criteria count
 	local missing="(not available: the section is missing from the issue body or the body file was not found)"
 	tasks=$(_extract_issue_section "$body_file" "Implementation Tasks")
 	criteria=$(_extract_issue_section "$body_file" "Acceptance Criteria")
@@ -6699,6 +6703,16 @@ _pr_review_requirements_block() {
 	printf '\n## Issue Requirements\n\n### Implementation Tasks\n\n%s\n\n' "$tasks"
 	printf '### Acceptance Criteria\n\n%s\n\n' "$criteria"
 	printf 'Check each acceptance criterion against the change, and list any criterion you could not verify.\n\n'
+	count=$(_pr_review_ac_bullets "$body_file" | awk 'END { print NR }')
+	if (( count > 0 )); then
+		printf 'MANDATORY: your structured output MUST include a `criteria` array with exactly %s item(s), one for each top-level bullet of the Acceptance Criteria section above. Nested bullets are part of their parent. A missing array or item blocks the merge. Each item has:\n' \
+			"$count"
+		printf -- '- `index`: the 1-based position of the bullet in that section (1 to %s)\n' \
+			"$count"
+		printf -- '- `criterion`: the bullet text\n'
+		printf -- '- `verdict`: `met`, `unmet` (the change contradicts or lacks it) or `unverifiable` (no reading of the diff could decide it, for example it needs a live deploy, a measured run or repeated runs)\n'
+		printf -- '- `evidence`: for `met`, the file, test or prior merged PR that satisfies it; for `unmet`, what is wrong or absent; for `unverifiable`, what would verify it\n\n'
+	fi
 	printf 'Source of truth: the change under review is the local working tree%s. The remote branch may be behind the local commits; do NOT read the remote branch or fetch file contents from it.\n\n' \
 		"${diff_file:+ and the diff file \`$diff_file\`}"
 }
