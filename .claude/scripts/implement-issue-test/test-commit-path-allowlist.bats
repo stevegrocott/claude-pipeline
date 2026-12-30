@@ -417,7 +417,10 @@ run_review_handover() {
             for (i = 0; i < 3; i++) { getline; print }
             exit
         }')
-    [[ "$block" == *"guard_review_fix_commits"* ]] || return 99
+    # The guard must run before the handler: the later bundle guard alone
+    # would let a denied fix commit be reported as applied.
+    local order='*guard_review_fix_commits*_handle_fix_stage_result*'
+    [[ "$block" == $order ]] || return 99
 
     eval "_handover() {
         local pr_number=77 pr_iteration=1 branch=feature pr_approved=false
