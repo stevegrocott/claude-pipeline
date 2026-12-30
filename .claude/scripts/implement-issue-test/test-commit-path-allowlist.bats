@@ -472,8 +472,10 @@ assert_fix_not_pushed() {
         || fail "Denied commit still on the branch. Got: $output"
     [[ "$output" == *"pending=0"* ]] \
         || fail "A push was armed. Got: $output"
-    [[ "$output" != *"applied"* ]] \
-        || fail "Denied fix reported as applied. Got: $output"
+    # Comment bodies go to the comments file, never to $output.
+    if grep -q "Fixes applied" "$TEST_TMP/comments"; then
+        fail "Denied fix reported as applied: $(cat "$TEST_TMP/comments")"
+    fi
 }
 
 @test "review guard reverts a workflow commit and logs the hard-denied path" {
