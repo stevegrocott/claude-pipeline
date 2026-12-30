@@ -537,6 +537,66 @@ assert_fix_not_pushed() {
     [ ! -e .github/workflows/ci.yml ]
 }
 
+@test "review guard ignores denied paths brought in by a base branch merge" {
+    setup_review_branch
+    commit_paths src/app.ts
+    head_before=$(git rev-parse HEAD)
+    git checkout -q main
+    commit_paths .github/workflows/ci.yml
+    git push -q origin main
+    git checkout -q feature
+    git merge -q --no-ff -m "merge main" main
+    local merged_head
+    merged_head=$(git rev-parse HEAD)
+    run_review_guard
+
+    [ "$status" -eq 0 ] || fail "Base merge rejected. Got: $output"
+    [[ "$(git rev-parse HEAD)" == "$merged_head" ]] \
+        || fail "Base merge was reverted. Got: $output"
+}
+
+@test "review guard falls back to a mixed reset when --keep aborts" {
+    setup_review_branch
+    commit_paths netlify.toml
+    # An uncommitted edit to a file the reset would remove aborts --keep.
+    echo "uncommitted" > netlify.toml
+    if git reset --keep "$head_before" >/dev/null 2>&1; then
+        fail "Precondition: --keep should abort"
+    fi
+    run_review_guard
+
+    [ "$status" -eq 1 ]
+    [[ "$(git rev-parse HEAD)" == "$head_before" ]] \
+        || fail "Denied commit left on the branch. Got: $output"
+    [[ "$(cat netlify.toml)" == "uncommitted" ]] \
+        || fail "Uncommitted edit lost. Got: $output"
+}
+
+# assert_review_guard_refuses <head_before> — the commits cannot be listed.
+assert_review_guard_refuses() {
+    commit_paths src/app.ts
+    local fix_head
+    fix_head=$(git rev-parse HEAD)
+    head_before="$1"
+    run_review_guard
+
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"refusing to push"* ]] \
+        || fail "Expected refusal. Got: $output"
+    [[ "$(git rev-parse HEAD)" == "$fix_head" ]] \
+        || fail "Branch was moved. Got: $output"
+}
+
+@test "review guard refuses when head_before is empty" {
+    setup_review_branch
+    assert_review_guard_refuses ""
+}
+
+@test "review guard refuses when rev-list fails" {
+    setup_review_branch
+    assert_review_guard_refuses 0000000000000000000000000000000000000bad
+}
+
 @test "review loop: a workflow fix is not pushed and leaves a degradation" {
     setup_review_handover
     commit_paths .github/workflows/ci.yml
