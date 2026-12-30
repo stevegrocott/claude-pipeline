@@ -362,3 +362,254 @@ intake_verdict_with_class_override() {
         [ "$status" -eq 0 ] || fail "Expected $p class 0. Got status $status: $output"
     done
 }
+
+# =============================================================================
+# PR-review fix commits (issue #1478)
+#
+# AC1: a fix touching .github/workflows/ is reverted, not pushed, and named.
+# AC2: so is a non-allowlisted path, unless EXTRA_COMMIT_PATHS admits it.
+# AC3: the denial leaves a degradation marker that the merge gate reports.
+# =============================================================================
+
+# Give the repo an origin and put it on a pushed feature branch, as it is when
+# the PR review loop runs.
+setup_review_branch() {
+    unset EXTRA_COMMIT_PATHS REQUIRE_MANUAL_MERGE
+    export BASE_BRANCH=main
+    git init -q --bare "$TEST_TMP/origin.git"
+    git remote add origin "$TEST_TMP/origin.git"
+    git push -q origin main
+    git checkout -q -b feature
+    git push -q -u origin feature
+    head_before=$(git rev-parse HEAD)
+}
+
+remote_feature_head() {
+    git -C "$TEST_TMP/origin.git" rev-parse refs/heads/feature
+}
+
+# run_review_guard [EXTRA_COMMIT_PATHS] — run guard_review_fix_commits against
+# $head_before under set -uo pipefail.
+run_review_guard() {
+    local wrapper="$TEST_TMP/review_guard_wrapper.sh"
+    {
+        echo '#!/usr/bin/env bash'
+        echo 'set -uo pipefail'
+        echo "source \"$TEST_TMP/orchestrator_functions.bash\""
+        echo 'unset EXTRA_COMMIT_PATHS'
+        [[ -n "${1:-}" ]] && printf 'export EXTRA_COMMIT_PATHS=%q\n' "$1"
+        printf 'export BASE_BRANCH=main LOG_FILE=%q\n' "$LOG_FILE"
+        echo "guard_review_fix_commits \"$head_before\""
+    } > "$wrapper"
+    chmod +x "$wrapper"
+    run "$wrapper"
+}
+
+# Run the review loop's real hand-over text (from main) for a fix stage that
+# has already committed, then print what the loop would carry forward. The
+# loop's `break` needs the enclosing one-shot loop.
+run_review_handover() {
+    local block
+    block=$(declare -f main | awk '
+        /local fix_handle_rc=0/ { on=1 }
+        on { print }
+        on && /did not land its changes/ {
+            for (i = 0; i < 3; i++) { getline; print }
+            exit
+        }')
+    [[ "$block" == *"guard_review_fix_commits"* ]] || return 99
+
+    eval "_handover() {
+        local pr_number=77 pr_iteration=1 branch=feature pr_approved=false
+        local fix_head_before=\"$head_before\" review_comments=findings
+        local fix_dirty_before=''
+        local fix_result='{\"status\":\"success\",\"summary\":\"fixed\"}'
+        while true; do
+            $block
+            break
+        done
+        printf 'pr_approved=%s\\n' \"\$pr_approved\"
+        printf 'pending=%s\\n' \"\${PR_REVIEW_PUSH_PENDING:-0}\"
+        printf 'degraded=%s\\n' \"\${DEGRADED_STAGES[*]-}\"
+    }"
+    run _handover
+}
+
+# Stub what the hand-over would send to GitHub, and seed status.json.
+setup_review_handover() {
+    setup_review_branch
+    export STATUS_FILE="$TEST_TMP/status.json"
+    echo '{"stages":{"pr":{"pr_number":77}}}' > "$STATUS_FILE"
+    DEGRADED_STAGES=()
+    comment_pr() { printf '%s\n' "$3" >> "$TEST_TMP/comments"; }
+    comment_issue() { :; }
+    sync_status_to_log() { :; }
+    regenerate_bundle_if_needed() { :; }
+}
+
+# Run the real merge_pr block-reason gates; prints "<kind>|<reason>".
+run_merge_gate() {
+    local block
+    block=$(awk '
+        /local merge_blocked_reason=""$/ { grab=1 }
+        grab && /log "merge_pr: merge_blocked_reason check done/ { exit }
+        grab { print }
+    ' "$ORCHESTRATOR_SCRIPT")
+    [[ "$block" == *'Review fix failed at '* ]] || return 99
+
+    eval "_merge_gate() {
+        _e2e_verify_merge_block_reason() { return 1; }
+        $block
+        printf '%s|%s' \"\$merge_block_kind\" \"\$merge_blocked_reason\"
+    }"
+    run _merge_gate
+}
+
+assert_fix_not_pushed() {
+    [[ "$(remote_feature_head)" == "$head_before" ]] \
+        || fail "Denied fix reached origin. Got: $output"
+    [[ "$(git rev-parse HEAD)" == "$head_before" ]] \
+        || fail "Denied commit still on the branch. Got: $output"
+    [[ "$output" == *"pending=0"* ]] \
+        || fail "A push was armed. Got: $output"
+    [[ "$output" != *"applied"* ]] \
+        || fail "Denied fix reported as applied. Got: $output"
+}
+
+@test "review guard reverts a workflow commit and logs the hard-denied path" {
+    setup_review_branch
+    commit_paths .github/workflows/ci.yml
+    run_review_guard
+
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"hard-denied paths: .github/workflows/ci.yml"* ]] \
+        || fail "Expected hard-denied path named. Got: $output"
+    grep -q "hard-denied paths: .github/workflows/ci.yml" "$LOG_FILE"
+    [[ "$(git rev-parse HEAD)" == "$head_before" ]] \
+        || fail "Commit not reverted. Got: $output"
+    [ ! -e .github/workflows/ci.yml ]
+}
+
+@test "review guard rejects a workflow even when EXTRA_COMMIT_PATHS names it" {
+    setup_review_branch
+    commit_paths .github/workflows/ci.yml
+    run_review_guard '.github/workflows/**'
+
+    [ "$status" -eq 1 ]
+    [[ "$(git rev-parse HEAD)" == "$head_before" ]] \
+        || fail "Commit not reverted. Got: $output"
+}
+
+@test "review guard reverts a non-allowlisted path" {
+    setup_review_branch
+    commit_paths netlify.toml
+    run_review_guard
+
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"netlify.toml"* ]] \
+        || fail "Expected path named. Got: $output"
+    [[ "$(git rev-parse HEAD)" == "$head_before" ]] \
+        || fail "Commit not reverted. Got: $output"
+    [ ! -e netlify.toml ]
+}
+
+@test "review guard keeps a path that EXTRA_COMMIT_PATHS admits" {
+    setup_review_branch
+    commit_paths netlify.toml
+    local fix_head
+    fix_head=$(git rev-parse HEAD)
+    run_review_guard 'netlify.toml'
+
+    [ "$status" -eq 0 ] || fail "Expected admission. Got: $output"
+    [[ "$(git rev-parse HEAD)" == "$fix_head" ]] \
+        || fail "Admitted commit was reverted. Got: $output"
+}
+
+@test "review guard catches a denied commit under a later clean one" {
+    setup_review_branch
+    commit_paths .github/workflows/ci.yml
+    commit_paths src/app.ts
+    run_review_guard
+
+    [ "$status" -eq 1 ]
+    [[ "$(git rev-parse HEAD)" == "$head_before" ]] \
+        || fail "Denied commit left on the branch. Got: $output"
+    [ ! -e .github/workflows/ci.yml ]
+}
+
+@test "review loop: a workflow fix is not pushed and leaves a degradation" {
+    setup_review_handover
+    commit_paths .github/workflows/ci.yml
+    run_review_handover
+
+    [ "$status" -eq 0 ] || fail "Hand-over failed. Got: $output"
+    assert_fix_not_pushed
+    [[ "$output" == *".github/workflows/ci.yml"* ]] \
+        || fail "Expected path named. Got: $output"
+    [[ "$output" == *"degraded=quality:fix_failed:fix-pr-review-iter-1"* ]] \
+        || fail "No degradation marker. Got: $output"
+    grep -q "commit-path guard" "$TEST_TMP/comments"
+}
+
+@test "review loop: a non-allowlisted fix is not pushed" {
+    setup_review_handover
+    commit_paths netlify.toml
+    run_review_handover
+
+    [ "$status" -eq 0 ] || fail "Hand-over failed. Got: $output"
+    assert_fix_not_pushed
+    [[ "$output" == *"degraded=quality:fix_failed:fix-pr-review-iter-1"* ]] \
+        || fail "No degradation marker. Got: $output"
+}
+
+@test "review loop: an EXTRA_COMMIT_PATHS-admitted fix is pushed" {
+    setup_review_handover
+    export EXTRA_COMMIT_PATHS='netlify.toml'
+    commit_paths netlify.toml
+    local fix_head
+    fix_head=$(git rev-parse HEAD)
+    run_review_handover
+
+    [ "$status" -eq 0 ] || fail "Hand-over failed. Got: $output"
+    [[ "$(remote_feature_head)" == "$fix_head" ]] \
+        || fail "Admitted fix not pushed. Got: $output"
+    [[ "$(jq -r '.merge_blocked_reason // ""' "$STATUS_FILE")" == "" ]] \
+        || fail "Admitted fix blocked the merge. Got: $output"
+}
+
+@test "review loop: a denied bundle commit stops the push" {
+    setup_review_handover
+    commit_paths src/app.ts
+    regenerate_bundle_if_needed() { commit_paths netlify.toml; }
+    run_review_handover
+
+    [ "$status" -eq 0 ] || fail "Hand-over failed. Got: $output"
+    [[ "$(remote_feature_head)" == "$head_before" ]] \
+        || fail "Denied bundle commit reached origin. Got: $output"
+    [[ "$output" == *"degraded=quality:fix_failed:fix-pr-review-iter-1"* ]] \
+        || fail "No degradation marker. Got: $output"
+}
+
+@test "merge gate reports a denied review fix, in-run and on resume" {
+    setup_review_handover
+    commit_paths .github/workflows/ci.yml
+    run_review_handover
+    [ "$status" -eq 0 ] || fail "Hand-over failed. Got: $output"
+
+    # The handover ran in a subshell, so DEGRADED_STAGES is empty here, as on
+    # a resumed run: the persisted reason alone must hold the merge.
+    run_merge_gate
+    [ "$status" -eq 0 ] || fail "Gate failed. Got: $output"
+    [[ "$output" == *"|Review fix failed at fix-pr-review-iter-1"* ]] \
+        || fail "Persisted denial not reported. Got: $output"
+    [[ "$output" == *"commit-path guard"* ]] \
+        || fail "Cause not reported. Got: $output"
+
+    # With only the in-memory marker the gate must still block.
+    echo '{}' > "$STATUS_FILE"
+    DEGRADED_STAGES=("quality:fix_failed:fix-pr-review-iter-1")
+    run_merge_gate
+    [ "$status" -eq 0 ] || fail "Gate failed. Got: $output"
+    [[ "$output" == "partial|"*"quality:fix_failed:fix-pr-review-iter-1"* ]] \
+        || fail "Marker not reported. Got: $output"
+}
