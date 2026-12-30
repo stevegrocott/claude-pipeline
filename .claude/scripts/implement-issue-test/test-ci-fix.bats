@@ -496,8 +496,8 @@ push_setup() {
 	push_setup
 	export FORMAT_CMD="printf 'formatted\\n' >> a.sh"
 	regenerate_bundle_if_needed() {
-		printf 'bundle\n' > bundle.txt
-		git add bundle.txt
+		printf 'bundle\n' > bundle.sh
+		git add bundle.sh
 		git commit -q -m "chore: bundle"
 	}
 	# The rerun appears on the NEW head (after format + bundle commits).
