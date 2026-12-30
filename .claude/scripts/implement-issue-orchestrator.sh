@@ -788,6 +788,15 @@ Fix the failure and commit. Output a summary of the fix applied."
 		return 1
 	fi
 
+	# Every commit the stage made, not only HEAD (#1478), and before the
+	# dirty-tree rejection so a denied commit never stays on the branch.
+	if ! guard_review_fix_commits "$head_before"; then
+		log_error "fix-ci-iter-$iteration: committed paths outside" \
+			"the code/tests allowlist — CI fix rejected"
+		_ci_fix_result="fix rejected: changed paths outside allowlist"
+		return 1
+	fi
+
 	# verify_fix_stage_commit passes once the head has moved, so a stage that
 	# committed part of its fix and left the rest in the tree gets this far.
 	# Compared with the tree before the stage so earlier leftovers do not count.
@@ -802,12 +811,6 @@ Fix the failure and commit. Output a summary of the fix applied."
 		return 1
 	fi
 
-	if ! guard_commit_path_allowlist "."; then
-		log_error "fix-ci-iter-$iteration: committed paths outside" \
-			"the code/tests allowlist — CI fix rejected"
-		_ci_fix_result="fix rejected: changed paths outside allowlist"
-		return 1
-	fi
 	: "$fix_result"
 	return 0
 }
@@ -841,6 +844,13 @@ _ci_fix_push_and_wait() {
 	if ! regenerate_bundle_if_needed "." "${BASE_BRANCH:-main}"; then
 		log_error "CI fix push: bundle regeneration failed; not pushing"
 		_ci_fix_result="bundle regeneration failed"
+		return 1
+	fi
+
+	# The formatter and bundle commits above ship with the fix (#1478).
+	if ! guard_review_fix_commits "$head_before"; then
+		log_error "CI fix push: commit-path guard refused; not pushing"
+		_ci_fix_result="fix rejected: changed paths outside allowlist"
 		return 1
 	fi
 
@@ -2631,8 +2641,9 @@ persist_merge_block_kind() {
 }
 
 # ---------------------------------------------------------------------------
-# record_failed_review_fix <stage_name> [error_kind] [denied_tools]
-# Record a review fix stage that errored and committed nothing: add a
+# record_failed_review_fix <stage_name> [error_kind] [denied_tools] [cause]
+# Record a review fix that did not land (by default: the stage errored and
+# committed nothing; [cause] replaces that wording, issue #1478): add a
 # degraded-stage token, persist a merge-block reason naming the stage, and
 # comment on the PR (when one is known from status.json) so a human sees why
 # the merge is held. Always returns 0 — recording must never abort the run.
@@ -2641,11 +2652,12 @@ record_failed_review_fix() {
     local stage_name="$1"
     local error_kind="${2:-unknown}"
     local denied_tools="${3:-none}"
+    local cause="${4:-fix errored with no commits}"
     local reason pr_number
 
     DEGRADED_STAGES+=("quality:fix_failed:${stage_name}")
 
-    reason="Review fix failed at ${stage_name}: fix errored with no commits (error_kind=${error_kind}, denied_tools=${denied_tools})"
+    reason="Review fix failed at ${stage_name}: ${cause} (error_kind=${error_kind}, denied_tools=${denied_tools})"
     persist_merge_blocked_reason "$reason"
 
     if [[ -f "${STATUS_FILE:-}" ]]; then
@@ -15180,6 +15192,52 @@ verify_fix_stage_commit() {
 	return 1
 }
 
+# Guards every commit a PR-review fix stage made (issue #1478), before the
+# push is armed. guard_commit_path_allowlist inspects one commit, so a denied
+# path under a later clean commit would otherwise ride along in the push.
+# Commits already on origin/BASE_BRANCH (a base merge) are not the fix's own.
+# On denial the branch is put back to where it was before the stage.
+#
+# Arguments:
+#   $1 - branch head SHA captured before the fix stage ran
+# Returns:
+#   0 - every new commit is admitted (or there are none)
+#   1 - a commit was denied or could not be inspected; do not push
+guard_review_fix_commits() {
+	local head_before="$1"
+	local commits commit denied=0
+	local -a range=()
+
+	# No HEAD means there is no commit to push.
+	git rev-parse --verify -q HEAD >/dev/null 2>&1 || return 0
+
+	range=("$head_before..HEAD")
+	if git rev-parse --verify -q "origin/${BASE_BRANCH:-}" >/dev/null 2>&1; then
+		range+=("^origin/$BASE_BRANCH")
+	fi
+
+	if [[ -z "$head_before" ]] \
+		|| ! commits=$(git rev-list "${range[@]}" 2>/dev/null); then
+		log_error "Cannot list the review-fix commits — refusing to push"
+		return 1
+	fi
+
+	for commit in $commits; do
+		guard_commit_path_allowlist "." "$commit" || denied=1
+	done
+	(( denied )) || return 0
+
+	# --keep aborts rather than overwrite uncommitted changes; --mixed then
+	# still takes the denied commits off the branch and leaves the tree alone.
+	if git reset --keep "$head_before" >/dev/null 2>&1 \
+		|| git reset --mixed "$head_before" >/dev/null 2>&1; then
+		log_warn "Reverted denied review fix: branch reset to $head_before"
+	else
+		log_error "Failed to reset branch after denied review fix"
+	fi
+	return 1
+}
+
 # Post-fix-stage reporting for the PR review loop (issue #638).
 #
 # Verifies the stage actually committed before it is reported as applied, so a
@@ -17675,9 +17733,19 @@ Fix the issues and commit. Output a summary of fixes applied."
 
             # Comments only if a commit landed; fails loudly if the stage left
             # its work uncommitted.
+            # A denied commit (#1478) is reverted and never reaches the
+            # handler, so it cannot be reported as applied or pushed. It
+            # holds the merge like any other fix that did not land.
             local fix_handle_rc=0
-            _handle_fix_stage_result "$pr_number" "$pr_iteration" \
-                "$branch" "$fix_head_before" "$fix_result" \
+            if ! guard_review_fix_commits "$fix_head_before"; then
+                record_failed_review_fix "fix-pr-review-iter-$pr_iteration" \
+                    "commit_denied" "none" \
+                    "fix commit refused by the commit-path guard, not pushed"
+                pr_approved=true
+                break
+            fi
+            _handle_fix_stage_result "$pr_number" \
+                "$pr_iteration" "$branch" "$fix_head_before" "$fix_result" \
                 "$review_comments" "$fix_dirty_before" || fix_handle_rc=$?
             if (( fix_handle_rc == 2 )); then
                 # Errored fix, nothing committed: record the cause (persisted
@@ -17706,6 +17774,14 @@ Fix the issues and commit. Output a summary of fixes applied."
                 # (issue #632 second-order case: the AC7 hook ran once, then
                 # a review-fix commit re-diverged the bundle).
                 regenerate_bundle_if_needed "." "$BASE_BRANCH"
+                # The bundle commit is pushed too, so guard it (#1478).
+                if ! guard_review_fix_commits "$fix_head_before"; then
+                    record_failed_review_fix "fix-pr-review-iter-$pr_iteration" \
+                        "commit_denied" "none" \
+                        "bundle commit refused by the commit-path guard, not pushed"
+                    pr_approved=true
+                    break
+                fi
 
                 # Push now and verify origin == HEAD so the next review sees
                 # the fix on the remote (issue #967); fail loudly rather than

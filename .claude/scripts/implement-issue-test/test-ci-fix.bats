@@ -232,8 +232,8 @@ make_log() {
 # =============================================================================
 
 # Real git repo plus a run_stage stub. STUB_STAGE_ACTION picks what the fake
-# fix stage does: commit, commit_workflow, dirty, commit_dirty,
-# commit_new_file or nothing.
+# fix stage does: commit, commit_workflow, commit_workflow_then_clean,
+# commit_workflow_dirty, dirty, commit_dirty, commit_new_file or nothing.
 fix_setup() {
 	git init -q "$TEST_TMP/repo"
 	cd "$TEST_TMP/repo" || return 1
@@ -271,6 +271,17 @@ STUB
 				printf 'x: 1\n' > .github/workflows/ci.yml
 				git add .github
 				git commit -q -m "touch workflow"
+				;;
+			commit_workflow_then_clean | commit_workflow_dirty)
+				mkdir -p .github/workflows
+				printf 'x: 1\n' > .github/workflows/ci.yml
+				git add .github
+				git commit -q -m "touch workflow"
+				printf 'b\n' >> a.sh
+				if [[ "$STUB_STAGE_ACTION" == commit_workflow_dirty ]]; then
+					return 0
+				fi
+				git commit -q -am "fix ci"
 				;;
 			dirty)
 				printf 'c\n' >> a.sh
@@ -401,6 +412,43 @@ STUB
 	[[ "$output" == *"hard-denied"* || "$output" == *"CI fix rejected"* ]]
 }
 
+# Runs a denied fix stage and checks the branch was put back. Called
+# directly: `run` would lose _ci_fix_result.
+assert_attempt_rejected_and_reset() {
+	local before rc=0 _ci_fix_result=""
+	before=$(git rev-parse HEAD)
+	_ci_fix_attempt 7 "Bats Suite" 1 || rc=$?
+
+	[[ "$rc" -eq 1 ]]
+	[[ "$_ci_fix_result" == \
+		"fix rejected: changed paths outside allowlist" ]]
+	[[ "$(git rev-parse HEAD)" == "$before" ]]
+	[[ ! -e .github/workflows/ci.yml ]]
+}
+
+@test "#1478: a denied CI fix commit is taken off the branch" {
+	fix_setup
+	STUB_STAGE_ACTION=commit_workflow
+
+	assert_attempt_rejected_and_reset
+}
+
+@test "#1478: a denied CI fix commit under a later clean one is rejected" {
+	fix_setup
+	STUB_STAGE_ACTION=commit_workflow_then_clean
+
+	assert_attempt_rejected_and_reset
+}
+
+@test "#1478: a denied commit with a dirty tree is reset, not left behind" {
+	fix_setup
+	STUB_STAGE_ACTION=commit_workflow_dirty
+
+	assert_attempt_rejected_and_reset
+	# The uncommitted edit survives the reset.
+	[[ "$(< a.sh)" == $'a\nb' ]]
+}
+
 # Repo with untracked files already present before the fix stage runs.
 untracked_setup() {
 	fix_setup
@@ -496,8 +544,8 @@ push_setup() {
 	push_setup
 	export FORMAT_CMD="printf 'formatted\\n' >> a.sh"
 	regenerate_bundle_if_needed() {
-		printf 'bundle\n' > bundle.txt
-		git add bundle.txt
+		printf 'bundle\n' > bundle.sh
+		git add bundle.sh
 		git commit -q -m "chore: bundle"
 	}
 	# The rerun appears on the NEW head (after format + bundle commits).
@@ -540,6 +588,44 @@ push_setup() {
 	[[ "$status" -eq 1 ]]
 	[[ "$(command git --git-dir="$TEST_TMP/origin.git" rev-parse feat)" == "$PUSH_BEFORE" ]]
 	[[ ! -e "$COMMENT_FILE" ]]
+}
+
+# Runs the push step expecting the commit-path guard to refuse it.
+assert_push_refused() {
+	local rc=0 _ci_fix_result=""
+	_ci_fix_push_and_wait 5 Bats 1 feat "$PUSH_BEFORE" || rc=$?
+
+	[[ "$rc" -eq 1 ]]
+	[[ "$_ci_fix_result" == \
+		"fix rejected: changed paths outside allowlist" ]]
+	[[ "$(git --git-dir="$TEST_TMP/origin.git" rev-parse feat)" == \
+		"$PUSH_BEFORE" ]]
+	[[ ! -e "$COMMENT_FILE" ]]
+}
+
+@test "#1478: a denied bundle commit is not pushed" {
+	push_setup
+	unset EXTRA_COMMIT_PATHS
+	regenerate_bundle_if_needed() {
+		printf 'x\n' > netlify.toml
+		git add netlify.toml
+		git commit -q -m "chore: bundle"
+	}
+
+	assert_push_refused
+}
+
+@test "#1478: a denied formatter commit is not pushed" {
+	push_setup
+	unset EXTRA_COMMIT_PATHS
+	# Stands in for the formatter step committing a denied path.
+	run_format_cmd_if_needed() {
+		printf 'x\n' > netlify.toml
+		git add netlify.toml
+		git commit -q -m "style: format"
+	}
+
+	assert_push_refused
 }
 
 @test "push failure returns 1 and posts no comment" {
