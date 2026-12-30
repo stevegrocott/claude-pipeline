@@ -417,7 +417,10 @@ run_review_handover() {
             for (i = 0; i < 3; i++) { getline; print }
             exit
         }')
-    [[ "$block" == *"guard_review_fix_commits"* ]] || return 99
+    # The guard must run before the handler: the later bundle guard alone
+    # would let a denied fix commit be reported as applied.
+    local order='*guard_review_fix_commits*_handle_fix_stage_result*'
+    [[ "$block" == $order ]] || return 99
 
     eval "_handover() {
         local pr_number=77 pr_iteration=1 branch=feature pr_approved=false
@@ -472,8 +475,27 @@ assert_fix_not_pushed() {
         || fail "Denied commit still on the branch. Got: $output"
     [[ "$output" == *"pending=0"* ]] \
         || fail "A push was armed. Got: $output"
-    [[ "$output" != *"applied"* ]] \
-        || fail "Denied fix reported as applied. Got: $output"
+    # Comment bodies go to the comments file, never to $output.
+    if grep -q "Fixes applied" "$TEST_TMP/comments"; then
+        fail "Denied fix reported as applied: $(cat "$TEST_TMP/comments")"
+    fi
+}
+
+# assert_fix_commit_refused — the persisted reason and the refusal comment
+# name the fix commit, not the bundle commit.
+assert_fix_commit_refused() {
+    local expected="fix commit refused by the commit-path guard"
+    local reason comments
+    reason=$(jq -r '.merge_blocked_reason // ""' "$STATUS_FILE")
+    comments=$(cat "$TEST_TMP/comments")
+    [[ "$reason" == *"$expected"* ]] \
+        || fail "Persisted reason wrong. Got: $reason"
+    [[ "$reason" != *"bundle commit refused"* ]] \
+        || fail "Persisted reason blames the bundle. Got: $reason"
+    [[ "$comments" == *"$expected"* ]] \
+        || fail "Refusal comment wrong. Got: $comments"
+    [[ "$comments" != *"bundle commit refused"* ]] \
+        || fail "Refusal comment blames the bundle. Got: $comments"
 }
 
 @test "review guard reverts a workflow commit and logs the hard-denied path" {
@@ -608,7 +630,7 @@ assert_review_guard_refuses() {
         || fail "Expected path named. Got: $output"
     [[ "$output" == *"degraded=quality:fix_failed:fix-pr-review-iter-1"* ]] \
         || fail "No degradation marker. Got: $output"
-    grep -q "commit-path guard" "$TEST_TMP/comments"
+    assert_fix_commit_refused
 }
 
 @test "review loop: a non-allowlisted fix is not pushed" {
@@ -620,6 +642,7 @@ assert_review_guard_refuses() {
     assert_fix_not_pushed
     [[ "$output" == *"degraded=quality:fix_failed:fix-pr-review-iter-1"* ]] \
         || fail "No degradation marker. Got: $output"
+    assert_fix_commit_refused
 }
 
 @test "review loop: an EXTRA_COMMIT_PATHS-admitted fix is pushed" {
@@ -662,7 +685,7 @@ assert_review_guard_refuses() {
     [ "$status" -eq 0 ] || fail "Gate failed. Got: $output"
     [[ "$output" == *"|Review fix failed at fix-pr-review-iter-1"* ]] \
         || fail "Persisted denial not reported. Got: $output"
-    [[ "$output" == *"commit-path guard"* ]] \
+    [[ "$output" == *"fix commit refused"* ]] \
         || fail "Cause not reported. Got: $output"
 
     # With only the in-memory marker the gate must still block.
