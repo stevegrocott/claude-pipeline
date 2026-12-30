@@ -2631,8 +2631,9 @@ persist_merge_block_kind() {
 }
 
 # ---------------------------------------------------------------------------
-# record_failed_review_fix <stage_name> [error_kind] [denied_tools]
-# Record a review fix stage that errored and committed nothing: add a
+# record_failed_review_fix <stage_name> [error_kind] [denied_tools] [cause]
+# Record a review fix that did not land (by default: the stage errored and
+# committed nothing; [cause] replaces that wording, issue #1478): add a
 # degraded-stage token, persist a merge-block reason naming the stage, and
 # comment on the PR (when one is known from status.json) so a human sees why
 # the merge is held. Always returns 0 — recording must never abort the run.
@@ -2641,11 +2642,12 @@ record_failed_review_fix() {
     local stage_name="$1"
     local error_kind="${2:-unknown}"
     local denied_tools="${3:-none}"
+    local cause="${4:-fix errored with no commits}"
     local reason pr_number
 
     DEGRADED_STAGES+=("quality:fix_failed:${stage_name}")
 
-    reason="Review fix failed at ${stage_name}: fix errored with no commits (error_kind=${error_kind}, denied_tools=${denied_tools})"
+    reason="Review fix failed at ${stage_name}: ${cause} (error_kind=${error_kind}, denied_tools=${denied_tools})"
     persist_merge_blocked_reason "$reason"
 
     if [[ -f "${STATUS_FILE:-}" ]]; then
@@ -17722,10 +17724,17 @@ Fix the issues and commit. Output a summary of fixes applied."
             # Comments only if a commit landed; fails loudly if the stage left
             # its work uncommitted.
             # A denied commit (#1478) is reverted and never reaches the
-            # handler, so it cannot be reported as applied or pushed.
+            # handler, so it cannot be reported as applied or pushed. It
+            # holds the merge like any other fix that did not land.
             local fix_handle_rc=0
-            guard_review_fix_commits "$fix_head_before" || fix_handle_rc=1
-            (( fix_handle_rc )) || _handle_fix_stage_result "$pr_number" \
+            if ! guard_review_fix_commits "$fix_head_before"; then
+                record_failed_review_fix "fix-pr-review-iter-$pr_iteration" \
+                    "commit_denied" "none" \
+                    "fix commit refused by the commit-path guard, not pushed"
+                pr_approved=true
+                break
+            fi
+            _handle_fix_stage_result "$pr_number" \
                 "$pr_iteration" "$branch" "$fix_head_before" "$fix_result" \
                 "$review_comments" "$fix_dirty_before" || fix_handle_rc=$?
             if (( fix_handle_rc == 2 )); then
