@@ -682,7 +682,7 @@ assert_review_guard_refuses() {
     [ "$status" -eq 0 ] || fail "Gate failed. Got: $output"
     [[ "$output" == *"|Review fix failed at fix-pr-review-iter-1"* ]] \
         || fail "Persisted denial not reported. Got: $output"
-    [[ "$output" == *"commit-path guard"* ]] \
+    [[ "$output" == *"fix commit refused"* ]] \
         || fail "Cause not reported. Got: $output"
 
     # With only the in-memory marker the gate must still block.
