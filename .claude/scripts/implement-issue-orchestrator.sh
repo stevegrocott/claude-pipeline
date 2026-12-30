@@ -15180,6 +15180,52 @@ verify_fix_stage_commit() {
 	return 1
 }
 
+# Guards every commit a PR-review fix stage made (issue #1478), before the
+# push is armed. guard_commit_path_allowlist inspects one commit, so a denied
+# path under a later clean commit would otherwise ride along in the push.
+# Commits already on origin/BASE_BRANCH (a base merge) are not the fix's own.
+# On denial the branch is put back to where it was before the stage.
+#
+# Arguments:
+#   $1 - branch head SHA captured before the fix stage ran
+# Returns:
+#   0 - every new commit is admitted (or there are none)
+#   1 - a commit was denied or could not be inspected; do not push
+guard_review_fix_commits() {
+	local head_before="$1"
+	local commits commit denied=0
+	local -a range=()
+
+	# No HEAD means there is no commit to push.
+	git rev-parse --verify -q HEAD >/dev/null 2>&1 || return 0
+
+	range=("$head_before..HEAD")
+	if git rev-parse --verify -q "origin/${BASE_BRANCH:-}" >/dev/null 2>&1; then
+		range+=("^origin/$BASE_BRANCH")
+	fi
+
+	if [[ -z "$head_before" ]] \
+		|| ! commits=$(git rev-list "${range[@]}" 2>/dev/null); then
+		log_error "Cannot list the review-fix commits — refusing to push"
+		return 1
+	fi
+
+	for commit in $commits; do
+		guard_commit_path_allowlist "." "$commit" || denied=1
+	done
+	(( denied )) || return 0
+
+	# --keep aborts rather than overwrite uncommitted changes; --mixed then
+	# still takes the denied commits off the branch and leaves the tree alone.
+	if git reset --keep "$head_before" >/dev/null 2>&1 \
+		|| git reset --mixed "$head_before" >/dev/null 2>&1; then
+		log_warn "Reverted denied review fix: branch reset to $head_before"
+	else
+		log_error "Failed to reset branch after denied review fix"
+	fi
+	return 1
+}
+
 # Post-fix-stage reporting for the PR review loop (issue #638).
 #
 # Verifies the stage actually committed before it is reported as applied, so a
@@ -17675,9 +17721,12 @@ Fix the issues and commit. Output a summary of fixes applied."
 
             # Comments only if a commit landed; fails loudly if the stage left
             # its work uncommitted.
+            # A denied commit (#1478) is reverted and never reaches the
+            # handler, so it cannot be reported as applied or pushed.
             local fix_handle_rc=0
-            _handle_fix_stage_result "$pr_number" "$pr_iteration" \
-                "$branch" "$fix_head_before" "$fix_result" \
+            guard_review_fix_commits "$fix_head_before" || fix_handle_rc=1
+            (( fix_handle_rc )) || _handle_fix_stage_result "$pr_number" \
+                "$pr_iteration" "$branch" "$fix_head_before" "$fix_result" \
                 "$review_comments" "$fix_dirty_before" || fix_handle_rc=$?
             if (( fix_handle_rc == 2 )); then
                 # Errored fix, nothing committed: record the cause (persisted
