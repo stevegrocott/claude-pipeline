@@ -478,6 +478,23 @@ assert_fix_not_pushed() {
     fi
 }
 
+# assert_fix_commit_refused — the persisted reason and the refusal comment
+# name the fix commit, not the bundle commit.
+assert_fix_commit_refused() {
+    local expected="fix commit refused by the commit-path guard"
+    local reason comments
+    reason=$(jq -r '.merge_blocked_reason // ""' "$STATUS_FILE")
+    comments=$(cat "$TEST_TMP/comments")
+    [[ "$reason" == *"$expected"* ]] \
+        || fail "Persisted reason wrong. Got: $reason"
+    [[ "$reason" != *"bundle commit refused"* ]] \
+        || fail "Persisted reason blames the bundle. Got: $reason"
+    [[ "$comments" == *"$expected"* ]] \
+        || fail "Refusal comment wrong. Got: $comments"
+    [[ "$comments" != *"bundle commit refused"* ]] \
+        || fail "Refusal comment blames the bundle. Got: $comments"
+}
+
 @test "review guard reverts a workflow commit and logs the hard-denied path" {
     setup_review_branch
     commit_paths .github/workflows/ci.yml
@@ -610,7 +627,7 @@ assert_review_guard_refuses() {
         || fail "Expected path named. Got: $output"
     [[ "$output" == *"degraded=quality:fix_failed:fix-pr-review-iter-1"* ]] \
         || fail "No degradation marker. Got: $output"
-    grep -q "commit-path guard" "$TEST_TMP/comments"
+    assert_fix_commit_refused
 }
 
 @test "review loop: a non-allowlisted fix is not pushed" {
@@ -622,6 +639,7 @@ assert_review_guard_refuses() {
     assert_fix_not_pushed
     [[ "$output" == *"degraded=quality:fix_failed:fix-pr-review-iter-1"* ]] \
         || fail "No degradation marker. Got: $output"
+    assert_fix_commit_refused
 }
 
 @test "review loop: an EXTRA_COMMIT_PATHS-admitted fix is pushed" {
