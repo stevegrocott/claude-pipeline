@@ -788,6 +788,15 @@ Fix the failure and commit. Output a summary of the fix applied."
 		return 1
 	fi
 
+	# Every commit the stage made, not only HEAD (#1478), and before the
+	# dirty-tree rejection so a denied commit never stays on the branch.
+	if ! guard_review_fix_commits "$head_before"; then
+		log_error "fix-ci-iter-$iteration: committed paths outside" \
+			"the code/tests allowlist — CI fix rejected"
+		_ci_fix_result="fix rejected: changed paths outside allowlist"
+		return 1
+	fi
+
 	# verify_fix_stage_commit passes once the head has moved, so a stage that
 	# committed part of its fix and left the rest in the tree gets this far.
 	# Compared with the tree before the stage so earlier leftovers do not count.
@@ -802,12 +811,6 @@ Fix the failure and commit. Output a summary of the fix applied."
 		return 1
 	fi
 
-	if ! guard_commit_path_allowlist "."; then
-		log_error "fix-ci-iter-$iteration: committed paths outside" \
-			"the code/tests allowlist — CI fix rejected"
-		_ci_fix_result="fix rejected: changed paths outside allowlist"
-		return 1
-	fi
 	: "$fix_result"
 	return 0
 }
@@ -841,6 +844,13 @@ _ci_fix_push_and_wait() {
 	if ! regenerate_bundle_if_needed "." "${BASE_BRANCH:-main}"; then
 		log_error "CI fix push: bundle regeneration failed; not pushing"
 		_ci_fix_result="bundle regeneration failed"
+		return 1
+	fi
+
+	# The formatter and bundle commits above ship with the fix (#1478).
+	if ! guard_review_fix_commits "$head_before"; then
+		log_error "CI fix push: commit-path guard refused; not pushing"
+		_ci_fix_result="fix rejected: changed paths outside allowlist"
 		return 1
 	fi
 
@@ -17764,6 +17774,14 @@ Fix the issues and commit. Output a summary of fixes applied."
                 # (issue #632 second-order case: the AC7 hook ran once, then
                 # a review-fix commit re-diverged the bundle).
                 regenerate_bundle_if_needed "." "$BASE_BRANCH"
+                # The bundle commit is pushed too, so guard it (#1478).
+                if ! guard_review_fix_commits "$fix_head_before"; then
+                    record_failed_review_fix "fix-pr-review-iter-$pr_iteration" \
+                        "commit_denied" "none" \
+                        "bundle commit refused by the commit-path guard, not pushed"
+                    pr_approved=true
+                    break
+                fi
 
                 # Push now and verify origin == HEAD so the next review sees
                 # the fix on the remote (issue #967); fail loudly rather than
